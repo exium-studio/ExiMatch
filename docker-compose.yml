@@ -1,0 +1,54 @@
+services:
+  app:
+    build: .
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: 3004
+      TZ: Asia/Jakarta
+      APP_URL: ${APP_URL:?isi APP_URL}
+      DATABASE_URL: postgresql://padel:${POSTGRES_PASSWORD:?isi POSTGRES_PASSWORD}@padel-db:5432/padel
+      SESSION_SECRET: ${SESSION_SECRET:?isi SESSION_SECRET}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:?isi ADMIN_EMAIL}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?isi ADMIN_PASSWORD}
+    ports:
+      - "3004:3004"
+    expose:
+      - "3004"
+    depends_on:
+      padel-db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3004/api/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    networks:
+      - internal
+      - dokploy-network
+
+  padel-db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: padel
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?isi POSTGRES_PASSWORD}
+      POSTGRES_DB: padel
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U padel -d padel"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - internal
+
+volumes:
+  pgdata:
+
+networks:
+  internal:
+  dokploy-network:
+    external: true

@@ -1,0 +1,458 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  applyWalkover,
+  createInitialScoreState,
+  formatPointDisplay,
+  formatScoringSummary,
+  getEffectiveMatchRules,
+  getTeamGameTotals,
+  normalizeScoringRules,
+  scorePoint,
+  undoLastPoint,
+} from './padelScoring';
+import { compareCrossPoolStandings, computePoolStandings } from './standings';
+import {
+  buildCrossPoolQualifiers,
+  generateKnockoutBracket,
+  generateRoundRobinMatches,
+} from './bracket';
+import type { Category, Match, ScoringRules, Team } from './types';
+
+function playPoints(
+  initial: ReturnType<typeof createInitialScoreState>,
+  sequence: Array<'A' | 'B'>,
+  rules: ScoringRules
+) {
+  let state = initial;
+  for (let i = 0; i < sequence.length; i++) {
+    state = scorePoint(state, sequence[i], rules, `e_${i}_${Math.random()}`);
+  }
+  return state;
+}
+
+function winGame(
+  state: ReturnType<typeof createInitialScoreState>,
+  winner: 'A' | 'B',
+  rules: ScoringRules
+) {
+  let s = state;
+  for (let i = 0; i < 4; i++) {
+    s = scorePoint(s, winner, rules, `wg_${s.pointLog.length}_${i}`);
+  }
+  return s;
+}
+
+test('Scoring: Golden Point decides game on first 40-40', () => {
+  const rules = normalizeScoringRules({ matchFormat: '1_set_6', deuceMode: 'golden_point' });
+  let s = createInitialScoreState('A');
+  s = playPoints(s, ['A', 'A', 'A', 'B', 'B', 'B'], rules); // 40-40
+  assert.equal(formatPointDisplay(s, rules).label, 'Golden Point');
+  s = scorePoint(s, 'B', rules, 'gp_win');
+  assert.equal(s.gameA, 0);
+  assert.equal(s.gameB, 1);
+  assert.equal(s.pointA, 0);
+  assert.equal(s.pointB, 0);
+});
+
+test('Scoring: Advantage mode allows unlimited deuces until 2-point lead', () => {
+  const rules = normalizeScoringRules({ matchFormat: '1_set_6', deuceMode: 'advantage' });
+  let s = createInitialScoreState('A');
+  s = playPoints(s, ['A', 'A', 'A', 'B', 'B', 'B'], rules); // 40-40
+  s = scorePoint(s, 'A', rules, 'ad1');
+  assert.equal(formatPointDisplay(s, rules).a, 'AD');
+  s = scorePoint(s, 'B', rules, 'back_deuce');
+  assert.equal(formatPointDisplay(s, rules).a, '40');
+  assert.equal(formatPointDisplay(s, rules).b, '40');
+  s = scorePoint(s, 'B', rules, 'ad2');
+  assert.equal(formatPointDisplay(s, rules).b, 'AD');
+  s = scorePoint(s, 'B', rules, 'win_b');
+  assert.equal(s.gameB, 1);
+});
+
+test('Scoring: Star Point (FIP 2026) allows max 2 advantages, 3rd deuce is deciding point', () => {
+  const rules = normalizeScoringRules({ matchFormat: '1_set_6', deuceMode: 'star_point' });
+  let s = createInitialScoreState('A');
+  // Reach 1st deuce (40-40)
+  s = playPoints(s, ['A', 'A', 'A', 'B', 'B', 'B'], rules);
+  assert.equal(s.deuceCount, 1);
+  // 1st advantage -> broken back to 2nd deuce
+  s = scorePoint(s, 'A', rules, 'adv1');
+  assert.equal(s.advantage, 'A');
+  s = scorePoint(s, 'B', rules, 'deuce2');
+  assert.equal(s.advantage, null);
+  assert.equal(s.deuceCount, 2);
+  // 2nd advantage -> broken back to 3rd deuce (Star Point!)
+  s = scorePoint(s, 'B', rules, 'adv2');
+  assert.equal(s.advantage, 'B');
+  s = scorePoint(s, 'A', rules, 'deuce3');
+  assert.equal(s.advantage, null);
+  assert.equal(s.deuceCount, 3);
+  assert.equal(formatPointDisplay(s, rules).label, 'Star Point');
+  // Next single point wins game immediately!
+  s = scorePoint(s, 'A', rules, 'star_win');
+  assert.equal(s.gameA, 1);
+  assert.equal(s.gameB, 0);
+});
+
+test('Scoring: Tie-break at 6-6 to 7 win by 2 and Undo across game/tie-break boundaries', () => {
+  const rules = normalizeScoringRules({ matchFormat: '1_set_6', deuceMode: 'golden_point' });
+  let s = createInitialScoreState('A');
+  for (let i = 0; i < 6; i++) {
+    s = winGame(s, 'A', rules);
+    s = winGame(s, 'B', rules);
+  }
+  assert.equal(s.gameA, 6);
+  assert.equal(s.gameB, 6);
+  assert.equal(s.isTiebreak, true);
+
+  // Reach 6-6 in tie-break (must win by 2)
+  for (let i = 0; i < 6; i++) {
+    s = scorePoint(s, 'A', rules, `tb_a_${i}`);
+    s = scorePoint(s, 'B', rules, `tb_b_${i}`);
+  }
+  assert.equal(s.isFinished, false);
+  assert.equal(s.tiebreakA, 6);
+  assert.equal(s.tiebreakB, 6);
+
+  s = scorePoint(s, 'A', rules, 'tb_a_7');
+  assert.equal(s.isFinished, false);
+  s = scorePoint(s, 'A', rules, 'tb_a_8');
+  assert.equal(s.isFinished, true);
+  assert.equal(s.winner, 'A');
+  assert.deepEqual(s.sets, [{ a: 7, b: 6, tiebreak: { a: 8, b: 6 } }]);
+
+  // Undo last point -> back into live tie-break 7-6
+  s = undoLastPoint(s, rules);
+  assert.equal(s.isFinished, false);
+  assert.equal(s.isTiebreak, true);
+  assert.equal(s.tiebreakA, 7);
+  assert.equal(s.tiebreakB, 6);
+
+  // Verify game totals for 7-6 set = 7 and 6
+  s = scorePoint(s, 'A', rules, 'tb_a_8_again');
+  assert.deepEqual(getTeamGameTotals(s, rules), { gamesA: 7, gamesB: 6 });
+});
+
+test('Scoring: Set to 4 tiebreak at 4-4, Set to 9 pro-set tiebreak at 8-8, Best of 3, and W.O.', () => {
+  const r4 = normalizeScoringRules({ matchFormat: '1_set_4' });
+  let s4 = createInitialScoreState('A');
+  for (let i = 0; i < 4; i++) {
+    s4 = winGame(s4, 'A', r4);
+    s4 = winGame(s4, 'B', r4);
+  }
+  assert.equal(s4.isTiebreak, true);
+
+  const r9 = normalizeScoringRules({ matchFormat: '1_set_9' });
+  let s9 = createInitialScoreState('A');
+  for (let i = 0; i < 8; i++) {
+    s9 = winGame(s9, 'A', r9);
+    s9 = winGame(s9, 'B', r9);
+  }
+  assert.equal(s9.isTiebreak, true);
+
+  const rBo3 = normalizeScoringRules({ matchFormat: 'best_of_3', deuceMode: 'golden_point' });
+  let s3 = createInitialScoreState('A');
+  for (let i = 0; i < 6; i++) s3 = winGame(s3, 'A', rBo3);
+  assert.equal(s3.isFinished, false);
+  for (let i = 0; i < 6; i++) s3 = winGame(s3, 'B', rBo3);
+  assert.equal(s3.isFinished, false);
+  for (let i = 0; i < 6; i++) s3 = winGame(s3, 'A', rBo3);
+  assert.equal(s3.isFinished, true);
+  assert.equal(s3.winner, 'A');
+  assert.deepEqual(getTeamGameTotals(s3, rBo3), { gamesA: 12, gamesB: 6 });
+
+  const wo = applyWalkover('B', normalizeScoringRules({ matchFormat: '1_set_6' }));
+  assert.equal(wo.isFinished, true);
+  assert.equal(wo.winner, 'B');
+  assert.deepEqual(getTeamGameTotals(wo, r4), { gamesA: 0, gamesB: 4 });
+});
+
+test('Scoring: Undo across game boundary restores exact previous point state', () => {
+  const rules = normalizeScoringRules({ matchFormat: '1_set_6', deuceMode: 'golden_point' });
+  let s = createInitialScoreState('A');
+  s = winGame(s, 'A', rules);
+  assert.equal(s.gameA, 1);
+  assert.equal(s.pointA, 0);
+  s = undoLastPoint(s, rules);
+  assert.equal(s.gameA, 0);
+  assert.equal(s.pointA, 3); // 40-0
+});
+
+function makeTeam(id: string, name: string, pool = 'A'): Team {
+  return { id, categoryId: 'c1', name, player1: `${name}1`, player2: `${name}2`, seed: null, pool, poolPosition: null };
+}
+
+function makeFinishedMatch(
+  id: string,
+  teamAId: string,
+  teamBId: string,
+  sets: Array<{ a: number; b: number; tiebreak?: { a: number; b: number } }>,
+  isWalkover = false
+): Match {
+  const sumA = sets.reduce((acc, s) => acc + s.a, 0);
+  const sumB = sets.reduce((acc, s) => acc + s.b, 0);
+  const setsA = sets.filter((s) => s.a > s.b).length;
+  const setsB = sets.filter((s) => s.b > s.a).length;
+  const winnerSide = setsA >= setsB ? 'A' : 'B';
+  return {
+    id,
+    categoryId: 'c1',
+    stage: 'group',
+    roundNumber: 1,
+    roundLabel: 'Pool A',
+    bracketPosition: 1,
+    pool: 'A',
+    teamAId,
+    teamBId,
+    nextMatchId: null,
+    nextMatchSlot: null,
+    loserNextMatchId: null,
+    loserNextMatchSlot: null,
+    courtNumber: 1,
+    scheduledTime: null,
+    status: 'finished',
+    scoreState: {
+      ...createInitialScoreState('A'),
+      sets,
+      winner: winnerSide,
+      isFinished: true,
+      isWalkover,
+      gameA: sumA,
+      gameB: sumB,
+    },
+    winnerId: winnerSide === 'A' ? teamAId : teamBId,
+    lockedByUserId: null,
+    lockedByName: null,
+    lockedAt: null,
+    assignedRefereeId: null,
+    isBye: false,
+  };
+}
+
+test('Standings: 2-team tie and 3-team tie with mini-klasemen and game diff', () => {
+  const rules = normalizeScoringRules({ matchFormat: '1_set_6' });
+  const t1 = makeTeam('t1', 'Alpha');
+  const t2 = makeTeam('t2', 'Bravo');
+  const t3 = makeTeam('t3', 'Charlie');
+  const t4 = makeTeam('t4', 'Delta');
+
+  // Circular 3-team tie (1-1-1 among t1, t2, t3, each beats t4)
+  // t1 beats t2 6-1, t2 beats t3 6-4, t3 beats t1 6-5 (7-5)
+  // Plus all beat t4: t1 beats t4 6-0, t2 beats t4 6-3, t3 beats t4 6-4
+  const matches: Match[] = [
+    makeFinishedMatch('m1', 't1', 't2', [{ a: 6, b: 1 }]),
+    makeFinishedMatch('m2', 't2', 't3', [{ a: 6, b: 4 }]),
+    makeFinishedMatch('m3', 't3', 't1', [{ a: 7, b: 5 }]),
+    makeFinishedMatch('m4', 't1', 't4', [{ a: 6, b: 0 }]),
+    makeFinishedMatch('m5', 't2', 't4', [{ a: 6, b: 3 }]),
+    makeFinishedMatch('m6', 't3', 't4', [{ a: 6, b: 4 }]),
+  ];
+
+  // Overall points: t1=2, t2=2, t3=2, t4=0
+  // Game diff:
+  // t1: GF = 6+5+6 = 17, GA = 1+7+0 = 8 -> SG = +9
+  // t2: GF = 1+6+6 = 13, GA = 6+4+3 = 13 -> SG = 0
+  // t3: GF = 4+7+6 = 17, GA = 6+5+4 = 15 -> SG = +2
+  const standings = computePoolStandings([t1, t2, t3, t4], matches, rules);
+  assert.deepEqual(
+    standings.map((r) => r.teamId),
+    ['t1', 't3', 't2', 't4']
+  );
+  assert.equal(standings[0].gameDiff, 9);
+  assert.equal(standings[1].gameDiff, 2);
+  assert.equal(standings[2].gameDiff, 0);
+  assert.match(standings[0].rankReason, /selisih game/i);
+
+  // Now test 3-team tie where Head-to-Head comes BEFORE game_diff
+  const h2hFirstOrder = ['points', 'head_to_head', 'game_diff', 'games_for', 'admin_draw'] as const;
+  // In mini-klasemen among t1, t2, t3:
+  // t1: 6+5=11 vs 1+7=8 (+3)
+  // t2: 1+6=7 vs 6+4=10 (-3)
+  // t3: 4+7=11 vs 6+5=11 (0)
+  const h2hStandings = computePoolStandings([t1, t2, t3, t4], matches, rules, [...h2hFirstOrder]);
+  assert.deepEqual(
+    h2hStandings.map((r) => r.teamId),
+    ['t1', 't3', 't2', 't4']
+  );
+
+  // 2-team tie on points AND gameDiff broken by gamesFor or head-to-head
+  const a = makeTeam('a', 'Pair A');
+  const b = makeTeam('b', 'Pair B');
+  const c = makeTeam('c', 'Pair C');
+  const matches2: Match[] = [
+    makeFinishedMatch('x1', 'a', 'b', [{ a: 7, b: 6, tiebreak: { a: 7, b: 5 } }]), // A beats B 7-6
+    makeFinishedMatch('x2', 'a', 'c', [{ a: 4, b: 6 }]), // C beats A 6-4
+    makeFinishedMatch('x3', 'b', 'c', [{ a: 6, b: 3 }]), // B beats C 6-3
+  ];
+  // Points: A=1, B=1, C=1.
+  // SG: A=(7+4)-(6+6)=-1, B=(6+6)-(7+3)=+2, C=(6+3)-(4+6)=-1.
+  // B is #1 (+2 SG). A & C tie at 1 pt, -1 SG -> broken by gamesFor (A=11, C=9) or H2H!
+  const s2 = computePoolStandings([a, b, c], matches2, rules);
+  assert.deepEqual(s2.map((r) => r.teamId), ['b', 'a', 'c']);
+  assert.equal(s2[1].gamesFor, 11);
+  assert.equal(s2[2].gamesFor, 9);
+});
+
+test('Standings: Cross-pool comparison uses per-match averages', () => {
+  const rules = normalizeScoringRules({ matchFormat: '1_set_6' });
+  // Pool A has 3 teams (2 matches played each), Pool B has 4 teams (3 matches played each)
+  const a3 = makeTeam('a3', 'Third A', 'A');
+  const b3 = makeTeam('b3', 'Third B', 'B');
+  const opp1 = makeTeam('o1', 'Opp1', 'A');
+  const opp2 = makeTeam('o2', 'Opp2', 'B');
+
+  const sa = computePoolStandings([a3, opp1], [makeFinishedMatch('ma', 'a3', 'o1', [{ a: 6, b: 2 }])], rules);
+  const sb = computePoolStandings(
+    [b3, opp2],
+    [
+      makeFinishedMatch('mb1', 'b3', 'o2', [{ a: 6, b: 2 }]),
+      makeFinishedMatch('mb2', 'o2', 'b3', [{ a: 6, b: 3 }]),
+    ],
+    rules
+  );
+  const rowA = sa.find((r) => r.teamId === 'a3')!;
+  const rowB = sb.find((r) => r.teamId === 'b3')!;
+  const sorted = compareCrossPoolStandings([rowB, rowA]);
+  assert.equal(sorted[0].teamId, 'a3'); // avgPoints 1.0 vs 0.5
+});
+
+test('Round-robin and Knockout brackets for 5, 7, 8, 11, 16 teams produce valid pairings & BYEs', () => {
+  for (const count of [5, 7, 8, 11, 16]) {
+    const entries = Array.from({ length: count }, (_, i) => ({
+      teamId: `t_${i + 1}`,
+      label: `Pasangan ${i + 1}`,
+      seed: i < 4 ? i + 1 : null,
+    }));
+    const bracket = generateKnockoutBracket({
+      categoryId: 'cat1',
+      entries,
+      hasThirdPlaceMatch: true,
+      courtCount: 3,
+    });
+    const r1 = bracket.filter((m) => m.roundNumber === 1);
+    const expectedBracketSize = count <= 8 ? 8 : 16;
+    assert.equal(r1.length, expectedBracketSize / 2);
+
+    const byes = r1.filter((m) => m.isBye);
+    assert.equal(byes.length, expectedBracketSize - count);
+
+    // Ensure no match has BYE vs BYE
+    for (const m of r1) {
+      assert.ok(m.teamAId !== null || m.teamBId !== null, 'No BYE vs BYE allowed');
+    }
+
+    // Ensure 3rd place match exists
+    const third = bracket.find((m) => m.roundLabel === 'Perebutan Juara 3');
+    assert.ok(third, `3rd place match should exist for ${count} teams`);
+
+    // Ensure every BYE winner was auto-advanced to Round 2
+    const r2 = bracket.filter((m) => m.roundNumber === 2);
+    for (const b of byes) {
+      const target = r2.find((m) => m.id === b.nextMatchId);
+      assert.ok(target);
+      const advancedId = b.nextMatchSlot === 'A' ? target.teamAId : target.teamBId;
+      assert.equal(advancedId, b.winnerId);
+    }
+  }
+
+  // Round robin for 5 teams -> 5*(5-1)/2 = 10 matches
+  const rrTeams = Array.from({ length: 5 }, (_, i) => makeTeam(`rr_${i + 1}`, `Tim ${i + 1}`, 'A'));
+  const rrMatches = generateRoundRobinMatches('c1', 'A', rrTeams, 2);
+  assert.equal(rrMatches.length, 10);
+
+  // Cross-pool A1 vs B2, B1 vs A2
+  const qualifiers = buildCrossPoolQualifiers(
+    {
+      A: [
+        { teamId: 'A1', teamName: 'Pool A #1' },
+        { teamId: 'A2', teamName: 'Pool A #2' },
+      ],
+      B: [
+        { teamId: 'B1', teamName: 'Pool B #1' },
+        { teamId: 'B2', teamName: 'Pool B #2' },
+      ],
+    },
+    2
+  );
+  const sfBracket = generateKnockoutBracket({ categoryId: 'c1', entries: qualifiers, hasThirdPlaceMatch: true });
+  const sfs = sfBracket.filter((m) => m.roundNumber === 1);
+  assert.equal(sfs.length, 2);
+  assert.deepEqual(
+    [sfs[0].teamAId, sfs[0].teamBId],
+    ['A1', 'B2']
+  );
+  assert.deepEqual(
+    [sfs[1].teamAId, sfs[1].teamBId],
+    ['B1', 'A2']
+  );
+});
+
+test('Scoring rules resolution: stage overrides, final best-of-3 to 6, and per-match scoringOverride precedence', () => {
+  const category: Category = {
+    id: 'c_gk',
+    tournamentId: 't1',
+    name: 'Gold Open',
+    tier: 'gold',
+    format: 'group_knockout',
+    poolCount: 2,
+    advancePerPool: 2,
+    bestThirdCount: 0,
+    hasThirdPlaceMatch: true,
+    drawMode: 'pair',
+    defaultScoring: normalizeScoringRules({ matchFormat: '1_set_6', deuceMode: 'golden_point' }),
+    roundScoringOverrides: {
+      group: normalizeScoringRules({ matchFormat: '1_set_4', deuceMode: 'golden_point' }),
+      knockout: normalizeScoringRules({ matchFormat: '1_set_6', deuceMode: 'star_point' }),
+      final: normalizeScoringRules({ matchFormat: 'best_of_3', targetGames: 6, tiebreakAt: 6, deuceMode: 'advantage' }),
+    },
+    tieBreakOrder: ['points', 'game_diff', 'games_for', 'head_to_head', 'admin_draw'],
+    manualDrawOrder: {},
+  };
+
+  // Group stage uses group override (1 set ke 4)
+  const groupRules = getEffectiveMatchRules(category, { stage: 'group', roundLabel: 'Pool A' });
+  assert.equal(groupRules.matchFormat, '1_set_4');
+  assert.equal(groupRules.targetGames, 4);
+
+  // Semifinal falls back to knockout stage override (1 set ke 6 Star Point)
+  const semiRules = getEffectiveMatchRules(category, { stage: 'knockout', roundLabel: 'Semifinal' });
+  assert.equal(semiRules.matchFormat, '1_set_6');
+  assert.equal(semiRules.deuceMode, 'star_point');
+
+  // Final uses final override (Best of 3, 6 games, advantage)
+  const finalRules = getEffectiveMatchRules(category, { stage: 'knockout', roundLabel: 'Final' });
+  assert.equal(finalRules.matchFormat, 'best_of_3');
+  assert.equal(finalRules.targetGames, 6);
+  assert.equal(finalRules.deuceMode, 'advantage');
+  assert.match(formatScoringSummary(finalRules), /Best of 3.*6 Game.*Advantage/);
+
+  // Per-match override takes highest priority even over final/group overrides
+  const customFinal = getEffectiveMatchRules(category, {
+    stage: 'knockout',
+    roundLabel: 'Final',
+    scoringOverride: normalizeScoringRules({
+      matchFormat: 'best_of_3',
+      targetGames: 4,
+      tiebreakAt: 4,
+      deuceMode: 'golden_point',
+    }),
+  });
+  assert.equal(customFinal.matchFormat, 'best_of_3');
+  assert.equal(customFinal.targetGames, 4);
+  assert.equal(customFinal.tiebreakAt, 4);
+  assert.equal(customFinal.deuceMode, 'golden_point');
+
+  // Verify best_of_3 with 4 games per set finishes after 2 set wins (4-0, 4-0)
+  let sBo3Four = createInitialScoreState('A');
+  for (let i = 0; i < 4; i++) sBo3Four = winGame(sBo3Four, 'A', customFinal);
+  assert.equal(sBo3Four.isFinished, false);
+  for (let i = 0; i < 4; i++) sBo3Four = winGame(sBo3Four, 'A', customFinal);
+  assert.equal(sBo3Four.isFinished, true);
+  assert.equal(sBo3Four.winner, 'A');
+  assert.deepEqual(
+    sBo3Four.sets.map((s) => ({ a: s.a, b: s.b })),
+    [{ a: 4, b: 0 }, { a: 4, b: 0 }]
+  );
+});
+

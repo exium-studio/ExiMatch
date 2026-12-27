@@ -1,0 +1,1886 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  ArrowDown,
+  ArrowUp,
+  ClipboardPaste,
+  Edit3,
+  ImagePlus,
+  Plus,
+  RotateCcw,
+  Sliders,
+  Trash2,
+  UserPlus,
+  X,
+} from 'lucide-react';
+import {
+  formatScoringSummary,
+  getEffectiveMatchRules,
+  normalizeScoringRules,
+} from '../lib/padelScoring';
+import type {
+  AuditLog,
+  Category,
+  CategoryFormat,
+  CategoryTier,
+  DeuceMode,
+  Match,
+  MatchSetFormat,
+  ScoringRules,
+  Team,
+  TieBreakCriterion,
+  Tournament,
+  UserPublic,
+} from '../lib/types';
+import { apiRequest } from '../utils/api';
+
+interface AdminConsoleProps {
+  tournament: Tournament;
+  categories: Category[];
+  teams: Team[];
+  matches: Match[];
+  auditLogs: AuditLog[];
+  onStateRefresh: () => void;
+}
+
+type AdminSection = 'tournament' | 'categories' | 'teams' | 'matches' | 'users_logs';
+
+const TIEBREAK_LABELS: Record<TieBreakCriterion, string> = {
+  points: 'Poin Klasemen (Menang = 1)',
+  game_diff: 'Selisih Game (GM - GK)',
+  games_for: 'Jumlah Game Menang (GM)',
+  head_to_head: 'Head-to-Head / Mini-Klasemen',
+  admin_draw: 'Undian Panitia',
+};
+
+export const AdminConsole: React.FC<AdminConsoleProps> = ({
+  tournament,
+  categories,
+  teams,
+  matches,
+  auditLogs,
+  onStateRefresh,
+}) => {
+  const [section, setSection] = useState<AdminSection>('categories');
+  const [selectedCatId, setSelectedCatId] = useState<string>(categories[0]?.id ?? '');
+  const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  // Tournament form
+  const [tName, setTName] = useState(tournament.name);
+  const [tDate, setTDate] = useState(tournament.dateLabel);
+  const [tVenue, setTVenue] = useState(tournament.venue);
+  const [tCourts, setTCourts] = useState(tournament.courtCount);
+  const [newSponsorName, setNewSponsorName] = useState('');
+  const [newSponsorSub, setNewSponsorSub] = useState('');
+  const [newSponsorLogo, setNewSponsorLogo] = useState('');
+
+  // Category editor
+  const activeCat = categories.find((c) => c.id === selectedCatId) ?? categories[0];
+  const [newCatName, setNewCatName] = useState('');
+  const [newCatTier, setNewCatTier] = useState<CategoryTier>('open');
+  const [catConfirmPayload, setCatConfirmPayload] = useState<Record<string, unknown> | null>(null);
+
+  // Team add + bulk paste
+  const [teamName, setTeamName] = useState('');
+  const [player1, setPlayer1] = useState('');
+  const [player2, setPlayer2] = useState('');
+  const [seed, setSeed] = useState('');
+  const [bulkText, setBulkText] = useState('');
+
+  // Users
+  const [users, setUsers] = useState<UserPublic[]>([]);
+  const [userName, setUserName] = useState('');
+  const [userEmail, setUserEmail] = useState('');
+  const [userPassword, setUserPassword] = useState('');
+  const [userRole, setUserRole] = useState<'referee' | 'admin'>('referee');
+
+  // Score correction modal
+  const [correctMatch, setCorrectMatch] = useState<Match | null>(null);
+  const [correctSets, setCorrectSets] = useState<Array<{ a: string; b: string }>>([{ a: '6', b: '4' }]);
+  const [correctReason, setCorrectReason] = useState('');
+
+  // Per-match scoring override modal
+  const [ruleMatch, setRuleMatch] = useState<Match | null>(null);
+  const [ruleUseCustom, setRuleUseCustom] = useState(false);
+  const [ruleDraft, setRuleDraft] = useState<ScoringRules>(normalizeScoringRules());
+
+  // Tournament reset confirmation modal
+  const [resetConfirmMode, setResetConfirmMode] = useState<'full' | 'keep_teams_and_rules' | null>(null);
+  const [resetReason, setResetReason] = useState('');
+  const [resetBusy, setResetBusy] = useState(false);
+
+  useEffect(() => {
+    setTName(tournament.name);
+    setTDate(tournament.dateLabel);
+    setTVenue(tournament.venue);
+    setTCourts(tournament.courtCount);
+  }, [tournament]);
+
+  useEffect(() => {
+    if (section === 'users_logs' || section === 'matches') {
+      apiRequest<{ users: UserPublic[] }>('/api/users')
+        .then((res) => setUsers(res.users))
+        .catch(() => {});
+    }
+  }, [section]);
+
+  const teamMap = useMemo(() => {
+    const m = new Map<string, Team>();
+    for (const t of teams) m.set(t.id, t);
+    return m;
+  }, [teams]);
+
+  const notify = (msg: string) => {
+    setErrorMsg(null);
+    setStatusMsg(msg);
+  };
+
+  async function saveTournament(e: React.FormEvent) {
+    e.preventDefault();
+    setErrorMsg(null);
+    try {
+      await apiRequest('/api/tournament', {
+        method: 'PUT',
+        body: JSON.stringify({
+          name: tName,
+          dateLabel: tDate,
+          venue: tVenue,
+          courtCount: Number(tCourts),
+        }),
+      });
+      notify('Data turnamen diperbarui.');
+      onStateRefresh();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal menyimpan turnamen.');
+    }
+  }
+
+  function compressSponsorLogo(file: File): Promise<string> {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error('Gagal membaca file gambar.'));
+      reader.onload = () => {
+        const img = new Image();
+        img.onerror = () => reject(new Error('Format gambar tidak didukung.'));
+        img.onload = () => {
+          const maxW = 420;
+          const maxH = 220;
+          const scale = Math.min(1, maxW / img.width, maxH / img.height);
+          const w = Math.max(1, Math.round(img.width * scale));
+          const h = Math.max(1, Math.round(img.height * scale));
+          const canvas = document.createElement('canvas');
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            resolve(String(reader.result || ''));
+            return;
+          }
+          ctx.drawImage(img, 0, 0, w, h);
+          const png = canvas.toDataURL('image/png');
+          if (png.length <= 160000) {
+            resolve(png);
+          } else {
+            resolve(canvas.toDataURL('image/webp', 0.86));
+          }
+        };
+        img.src = String(reader.result || '');
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  async function handleNewSponsorLogoFile(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const compressed = await compressSponsorLogo(file);
+      setNewSponsorLogo(compressed);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal memproses foto logo.');
+    }
+  }
+
+  async function addSponsor(e: React.FormEvent) {
+    e.preventDefault();
+    if (!newSponsorName.trim()) return;
+    const nextSponsors = [
+      ...(tournament.sponsors ?? []),
+      {
+        id: `sp_${Date.now()}`,
+        name: newSponsorName.trim(),
+        subtitle: newSponsorSub.trim() || undefined,
+        logoUrl: newSponsorLogo.trim() || undefined,
+      },
+    ];
+    try {
+      await apiRequest('/api/tournament', {
+        method: 'PUT',
+        body: JSON.stringify({ sponsors: nextSponsors }),
+      });
+      setNewSponsorName('');
+      setNewSponsorSub('');
+      setNewSponsorLogo('');
+      notify('Sponsor ditambahkan.');
+      onStateRefresh();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal menambah sponsor.');
+    }
+  }
+
+  async function updateSponsorLogo(id: string, fileOrClear: File | null) {
+    setErrorMsg(null);
+    try {
+      let logoUrl: string | undefined;
+      if (fileOrClear) {
+        logoUrl = await compressSponsorLogo(fileOrClear);
+      }
+      const nextSponsors = (tournament.sponsors ?? []).map((s) =>
+        s.id === id ? { ...s, logoUrl } : s
+      );
+      await apiRequest('/api/tournament', {
+        method: 'PUT',
+        body: JSON.stringify({ sponsors: nextSponsors }),
+      });
+      notify(fileOrClear ? 'Logo sponsor diperbarui.' : 'Logo sponsor dihapus; nama teks ditampilkan.');
+      onStateRefresh();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal memperbarui logo sponsor.');
+    }
+  }
+
+  async function removeSponsor(id: string) {
+    const nextSponsors = (tournament.sponsors ?? []).filter((s) => s.id !== id);
+    await apiRequest('/api/tournament', {
+      method: 'PUT',
+      body: JSON.stringify({ sponsors: nextSponsors }),
+    });
+    onStateRefresh();
+  }
+
+  async function createCategory(e: React.FormEvent) {
+    e.preventDefault();
+    if (!newCatName.trim()) return;
+    try {
+      const res = await apiRequest<{ category: Category }>('/api/categories', {
+        method: 'POST',
+        body: JSON.stringify({ name: newCatName.trim(), tier: newCatTier }),
+      });
+      setNewCatName('');
+      setSelectedCatId(res.category.id);
+      notify(`Kategori ${res.category.name} dibuat.`);
+      onStateRefresh();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal membuat kategori.');
+    }
+  }
+
+  async function updateActiveCategory(patch: Partial<Category>, confirmImpact = false) {
+    if (!activeCat) return;
+    setErrorMsg(null);
+    const payload = { ...patch, confirmImpact };
+    try {
+      await apiRequest(`/api/categories/${activeCat.id}`, {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      });
+      setCatConfirmPayload(null);
+      notify(`Pengaturan ${activeCat.name} disimpan.`);
+      onStateRefresh();
+    } catch (err) {
+      const data = (err as { data?: Record<string, unknown> })?.data;
+      if (data?.requiresConfirmation) {
+        setCatConfirmPayload(payload);
+      } else {
+        setErrorMsg(err instanceof Error ? err.message : 'Gagal mengubah kategori.');
+      }
+    }
+  }
+
+  async function moveTiebreak(idx: number, dir: -1 | 1) {
+    if (!activeCat) return;
+    const target = idx + dir;
+    if (target < 0 || target >= activeCat.tieBreakOrder.length) return;
+    const copy = [...activeCat.tieBreakOrder];
+    [copy[idx], copy[target]] = [copy[target], copy[idx]];
+    await updateActiveCategory({ tieBreakOrder: copy });
+  }
+
+  async function addTeam(e: React.FormEvent) {
+    e.preventDefault();
+    if (!activeCat) return;
+    try {
+      await apiRequest('/api/teams', {
+        method: 'POST',
+        body: JSON.stringify({
+          categoryId: activeCat.id,
+          name: teamName,
+          player1,
+          player2,
+          seed: seed ? Number(seed) : null,
+        }),
+      });
+      setTeamName('');
+      setPlayer1('');
+      setPlayer2('');
+      setSeed('');
+      notify('Peserta ditambahkan.');
+      onStateRefresh();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal menambah peserta.');
+    }
+  }
+
+  async function importBulkTeams(e: React.FormEvent) {
+    e.preventDefault();
+    if (!activeCat || !bulkText.trim()) return;
+    try {
+      const res = await apiRequest<{ created: Team[] }>('/api/teams/bulk', {
+        method: 'POST',
+        body: JSON.stringify({ categoryId: activeCat.id, rawText: bulkText }),
+      });
+      setBulkText('');
+      notify(`${res.created.length} peserta berhasil diimpor.`);
+      onStateRefresh();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal mengimpor daftar peserta.');
+    }
+  }
+
+  async function deleteTeam(id: string) {
+    await apiRequest(`/api/teams/${id}`, { method: 'DELETE' });
+    onStateRefresh();
+  }
+
+  async function generateMatches(stage: 'group' | 'knockout') {
+    if (!activeCat) return;
+    setErrorMsg(null);
+    try {
+      await apiRequest(`/api/categories/${activeCat.id}/matches/generate`, {
+        method: 'POST',
+        body: JSON.stringify({ stage }),
+      });
+      notify(
+        stage === 'group'
+          ? `Jadwal round-robin ${activeCat.name} berhasil dibuat.`
+          : `Bagan knockout ${activeCat.name} berhasil dibuat.`
+      );
+      onStateRefresh();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal membuat jadwal.');
+    }
+  }
+
+  async function updateMatchAssignment(matchId: string, patch: { courtNumber?: number; scheduledTime?: string; assignedRefereeId?: string }) {
+    try {
+      await apiRequest(`/api/matches/${matchId}/assign`, {
+        method: 'PUT',
+        body: JSON.stringify(patch),
+      });
+      onStateRefresh();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal memperbarui jadwal.');
+    }
+  }
+
+  async function submitScoreCorrection(e: React.FormEvent) {
+    e.preventDefault();
+    if (!correctMatch) return;
+    try {
+      await apiRequest(`/api/matches/${correctMatch.id}/correct`, {
+        method: 'POST',
+        body: JSON.stringify({
+          sets: correctSets.map((s) => ({ a: Number(s.a), b: Number(s.b) })),
+          reason: correctReason,
+        }),
+      });
+      setCorrectMatch(null);
+      setCorrectReason('');
+      notify('Skor pertandingan dikoreksi dan klasemen/bagan dihitung ulang.');
+      onStateRefresh();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal mengoreksi skor.');
+    }
+  }
+
+  function openMatchRuleModal(m: Match) {
+    const eff = getEffectiveMatchRules(activeCat, m);
+    setRuleMatch(m);
+    setRuleUseCustom(Boolean(m.scoringOverride));
+    setRuleDraft(eff);
+  }
+
+  async function saveMatchRuleOverride(e: React.FormEvent) {
+    e.preventDefault();
+    if (!ruleMatch) return;
+    setErrorMsg(null);
+    try {
+      await apiRequest(`/api/matches/${ruleMatch.id}/assign`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          scoringOverride: ruleUseCustom ? normalizeScoringRules(ruleDraft) : null,
+        }),
+      });
+      setRuleMatch(null);
+      notify(
+        ruleUseCustom
+          ? 'Aturan skor khusus untuk pertandingan ini berhasil disimpan.'
+          : 'Aturan skor pertandingan dikembalikan ke aturan babak/kategori.'
+      );
+      onStateRefresh();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal menyimpan aturan skor match.');
+    }
+  }
+
+  async function updateStageOverride(stageKey: string, nextRules: ScoringRules | null) {
+    if (!activeCat) return;
+    const nextOverrides = { ...(activeCat.roundScoringOverrides ?? {}) };
+    if (nextRules === null) {
+      delete nextOverrides[stageKey];
+    } else {
+      nextOverrides[stageKey] = normalizeScoringRules(nextRules);
+    }
+    await updateActiveCategory({ roundScoringOverrides: nextOverrides });
+  }
+
+  async function handleResetTournament(e: React.FormEvent) {
+    e.preventDefault();
+    if (!resetConfirmMode) return;
+    setResetBusy(true);
+    setErrorMsg(null);
+    try {
+      await apiRequest('/api/tournament/reset', {
+        method: 'POST',
+        body: JSON.stringify({
+          mode: resetConfirmMode,
+          reason: resetReason,
+        }),
+      });
+      const mode = resetConfirmMode;
+      setResetConfirmMode(null);
+      setResetReason('');
+      notify(
+        mode === 'full'
+          ? 'Semua data turnamen berhasil direset ke awal kosong.'
+          : 'Jadwal & undian pool berhasil direset; peserta dan aturan game tetap tersimpan.'
+      );
+      onStateRefresh();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal mereset data turnamen.');
+    } finally {
+      setResetBusy(false);
+    }
+  }
+
+  async function createUser(e: React.FormEvent) {
+    e.preventDefault();
+    setErrorMsg(null);
+    try {
+      const res = await apiRequest<{ user: UserPublic }>('/api/users', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: userName,
+          email: userEmail,
+          password: userPassword,
+          role: userRole,
+        }),
+      });
+      setUsers((prev) => [...prev, res.user]);
+      setUserName('');
+      setUserEmail('');
+      setUserPassword('');
+      notify(`Akun ${res.user.role} dibuat untuk ${res.user.email}.`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal membuat akun.');
+    }
+  }
+
+  async function deleteUser(id: string) {
+    try {
+      await apiRequest(`/api/users/${id}`, { method: 'DELETE' });
+      setUsers((prev) => prev.filter((u) => u.id !== id));
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal menghapus akun.');
+    }
+  }
+
+  const catTeams = activeCat ? teams.filter((t) => t.categoryId === activeCat.id) : [];
+  const catMatches = activeCat ? matches.filter((m) => m.categoryId === activeCat.id && !m.isBye) : [];
+  const referees = users.filter((u) => u.role === 'referee' || u.role === 'admin');
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h2 className="font-display text-3xl font-bold uppercase tracking-wide text-white">
+            Panel Admin Panitia
+          </h2>
+          <p className="text-sm text-cyan-100/75">
+            Setup turnamen, aturan skor, peserta, jadwal pertandingan, koreksi skor, dan akun wasit
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setSection('tournament')}
+          className="min-h-[44px] px-4 rounded-xl bg-red-950/50 hover:bg-red-900/60 border border-red-400/35 text-red-200 text-xs font-semibold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap"
+        >
+          <RotateCcw className="w-4 h-4" />
+          <span>Reset Turnamen</span>
+        </button>
+      </div>
+
+      {/* Sub-navigation */}
+      <div className="flex items-center gap-2 overflow-x-auto pb-1">
+        {(
+          [
+            ['categories', 'Kategori & Aturan'],
+            ['teams', 'Peserta'],
+            ['matches', 'Jadwal & Koreksi'],
+            ['tournament', 'Turnamen & Sponsor'],
+            ['users_logs', 'Wasit & Log Audit'],
+          ] as Array<[AdminSection, string]>
+        ).map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            onClick={() => setSection(id)}
+            className={`min-h-[44px] px-4 py-2 rounded-xl text-sm font-semibold whitespace-nowrap shrink-0 cursor-pointer ${
+              section === id
+                ? 'bg-[#E0A92E] text-[#042836]'
+                : 'bg-[#063A4E] text-cyan-100/85 border border-white/10'
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {statusMsg && (
+        <div className="rounded-xl bg-emerald-950/60 border border-emerald-400/40 px-4 py-3 text-sm text-emerald-200">
+          {statusMsg}
+        </div>
+      )}
+      {errorMsg && (
+        <div role="alert" className="rounded-xl bg-red-950/60 border border-red-400/40 px-4 py-3 text-sm text-red-200">
+          {errorMsg}
+        </div>
+      )}
+
+      {/* SECTION: TOURNAMENT & SPONSORS */}
+      {section === 'tournament' && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+          <form onSubmit={saveTournament} className="lg:col-span-6 poster-card rounded-2xl p-5 space-y-4">
+            <h3 className="font-display text-2xl font-bold uppercase text-[#E0A92E]">
+              Identitas Turnamen
+            </h3>
+            <div>
+              <label htmlFor="t-name" className="block text-xs text-cyan-100/80 mb-1">Nama Turnamen</label>
+              <input id="t-name" value={tName} onChange={(e) => setTName(e.target.value)} className="w-full min-h-[44px] rounded-xl bg-[#042430] border border-cyan-400/25 px-3 text-sm text-white" />
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label htmlFor="t-date" className="block text-xs text-cyan-100/80 mb-1">Tanggal</label>
+                <input id="t-date" value={tDate} onChange={(e) => setTDate(e.target.value)} className="w-full min-h-[44px] rounded-xl bg-[#042430] border border-cyan-400/25 px-3 text-sm text-white" />
+              </div>
+              <div>
+                <label htmlFor="t-courts" className="block text-xs text-cyan-100/80 mb-1">Jumlah Lapangan</label>
+                <input id="t-courts" type="number" min={1} max={20} value={tCourts} onChange={(e) => setTCourts(Number(e.target.value))} className="w-full min-h-[44px] rounded-xl bg-[#042430] border border-cyan-400/25 px-3 text-sm text-white" />
+              </div>
+            </div>
+            <div>
+              <label htmlFor="t-venue" className="block text-xs text-cyan-100/80 mb-1">Venue</label>
+              <input id="t-venue" value={tVenue} onChange={(e) => setTVenue(e.target.value)} className="w-full min-h-[44px] rounded-xl bg-[#042430] border border-cyan-400/25 px-3 text-sm text-white" />
+            </div>
+            <button type="submit" className="min-h-[48px] px-5 rounded-xl bg-[#E0A92E] text-[#042836] font-bold text-sm cursor-pointer">
+              Simpan Identitas Turnamen
+            </button>
+          </form>
+
+          <div className="lg:col-span-6 poster-card rounded-2xl p-5 space-y-4">
+            <div>
+              <h3 className="font-display text-2xl font-bold uppercase text-[#E0A92E]">
+                Sponsor Turnamen
+              </h3>
+              <p className="text-xs text-cyan-100/70 mt-0.5">
+                Jika foto logo diisi, beranda dan mode TV akan menampilkan logo sponsor. Jika kosong, nama sponsor teks yang ditampilkan.
+              </p>
+            </div>
+            <form onSubmit={addSponsor} className="space-y-2.5">
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  type="text"
+                  value={newSponsorName}
+                  onChange={(e) => setNewSponsorName(e.target.value)}
+                  placeholder="Nama sponsor"
+                  className="flex-1 min-h-[44px] rounded-xl bg-[#042430] border border-cyan-400/25 px-3 text-sm text-white"
+                />
+                <input
+                  type="text"
+                  value={newSponsorSub}
+                  onChange={(e) => setNewSponsorSub(e.target.value)}
+                  placeholder="Subjudul (opsional)"
+                  className="flex-1 min-h-[44px] rounded-xl bg-[#042430] border border-cyan-400/25 px-3 text-sm text-white"
+                />
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <label className="min-h-[44px] px-3.5 rounded-xl bg-[#042430] border border-cyan-400/25 hover:border-[#6FF3F0] text-xs font-semibold text-cyan-100 inline-flex items-center gap-2 cursor-pointer">
+                    <ImagePlus className="w-4 h-4 text-[#6FF3F0]" />
+                    <span>{newSponsorLogo ? 'Ganti Foto Logo' : 'Upload Foto Logo (Opsional)'}</span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      onChange={handleNewSponsorLogoFile}
+                      className="sr-only"
+                    />
+                  </label>
+                  {newSponsorLogo && (
+                    <div className="inline-flex items-center gap-2 rounded-xl bg-[#042430] border border-[#6FF3F0]/30 px-2.5 py-1">
+                      <img
+                        src={newSponsorLogo}
+                        alt="Preview logo sponsor"
+                        className="h-8 w-auto max-w-[96px] object-contain"
+                      />
+                      <button
+                        type="button"
+                        aria-label="Hapus preview foto logo"
+                        onClick={() => setNewSponsorLogo('')}
+                        className="p-1 rounded text-red-300 hover:bg-red-950/40 cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  )}
+                </div>
+                <button type="submit" className="min-h-[44px] px-5 rounded-xl bg-[#6FF3F0] text-[#042836] font-bold text-sm cursor-pointer">
+                  Tambah Sponsor
+                </button>
+              </div>
+            </form>
+            <div className="divide-y divide-white/10">
+              {(tournament.sponsors ?? []).map((sp) => (
+                <div key={sp.id} className="py-2.5 flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    {sp.logoUrl ? (
+                      <div className="w-14 h-10 rounded-lg bg-[#042430] border border-[#6FF3F0]/25 p-1 flex items-center justify-center shrink-0">
+                        <img
+                          src={sp.logoUrl}
+                          alt={sp.name}
+                          className="max-h-8 max-w-full object-contain"
+                        />
+                      </div>
+                    ) : (
+                      <div className="w-14 h-10 rounded-lg bg-[#042430] border border-white/10 flex items-center justify-center text-[10px] text-cyan-100/50 shrink-0">
+                        Teks
+                      </div>
+                    )}
+                    <div className="min-w-0">
+                      <div className="font-semibold text-sm text-white truncate">{sp.name}</div>
+                      {sp.subtitle && <div className="text-xs text-cyan-100/65 truncate">{sp.subtitle}</div>}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <label
+                      title={sp.logoUrl ? `Ganti logo ${sp.name}` : `Upload logo ${sp.name}`}
+                      className="min-h-[38px] px-2.5 rounded-lg bg-[#042430] border border-cyan-400/20 hover:border-[#6FF3F0] text-xs font-medium text-cyan-100 inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <ImagePlus className="w-3.5 h-3.5 text-[#6FF3F0]" />
+                      <span className="hidden sm:inline">{sp.logoUrl ? 'Ganti Logo' : 'Logo'}</span>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        aria-label={`Upload logo ${sp.name}`}
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          e.target.value = '';
+                          if (file) updateSponsorLogo(sp.id, file);
+                        }}
+                        className="sr-only"
+                      />
+                    </label>
+                    {sp.logoUrl && (
+                      <button
+                        type="button"
+                        aria-label={`Hapus logo ${sp.name}`}
+                        title="Hapus foto logo (kembali ke teks)"
+                        onClick={() => updateSponsorLogo(sp.id, null)}
+                        className="min-h-[38px] px-2 rounded-lg bg-[#042430] border border-white/10 text-xs text-amber-200 hover:bg-amber-950/30 cursor-pointer"
+                      >
+                        Teks Saja
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      aria-label={`Hapus sponsor ${sp.name}`}
+                      onClick={() => removeSponsor(sp.id)}
+                      className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg text-red-300 hover:bg-red-950/40 cursor-pointer"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* Two-Mode Tournament Reset Panel */}
+          <div className="lg:col-span-12 poster-card rounded-2xl p-5 sm:p-6 border border-red-400/25 space-y-4">
+            <div>
+              <h3 className="font-display text-2xl font-bold uppercase text-red-300">
+                Reset Data Turnamen
+              </h3>
+              <p className="text-sm text-cyan-100/75 mt-1">
+                Pilih mode reset sesuai kebutuhan panitia sebelum memulai atau mengulang turnamen. Akun login panitia &amp; wasit tetap aman.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div className="rounded-xl bg-[#042430]/85 border border-[#E0A92E]/35 p-4 flex flex-col justify-between gap-4">
+                <div className="space-y-1">
+                  <div className="font-display text-lg font-bold uppercase text-[#E0A92E]">
+                    Reset Kecuali Peserta &amp; Aturan
+                  </div>
+                  <p className="text-xs text-cyan-100/75">
+                    Menghapus semua jadwal pertandingan, skor, dan hasil undian pool (pool dikosongkan), tetapi <strong>tetap mempertahankan seluruh daftar peserta, kategori, dan aturan game</strong>.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setResetReason('');
+                    setResetConfirmMode('keep_teams_and_rules');
+                  }}
+                  className="min-h-[48px] px-4 rounded-xl bg-[#E0A92E] hover:bg-[#F3C44E] text-[#042836] font-bold text-sm inline-flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <RotateCcw className="w-4 h-4" />
+                  <span>Reset Kecuali Peserta &amp; Aturan</span>
+                </button>
+              </div>
+
+              <div className="rounded-xl bg-red-950/35 border border-red-400/35 p-4 flex flex-col justify-between gap-4">
+                <div className="space-y-1">
+                  <div className="font-display text-lg font-bold uppercase text-red-300">
+                    Reset Semua Data (Buat dari Awal)
+                  </div>
+                  <p className="text-xs text-cyan-100/75">
+                    Menghapus <strong>seluruh peserta, jadwal, skor, undian, log audit, dan kategori kustom</strong> untuk memulai turnamen baru dari awal.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setResetReason('');
+                    setResetConfirmMode('full');
+                  }}
+                  className="min-h-[48px] px-4 rounded-xl bg-red-500 hover:bg-red-400 text-white font-bold text-sm inline-flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <Trash2 className="w-4 h-4" />
+                  <span>Reset Semua Data (Buat dari Awal)</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* SECTION: CATEGORIES & RULES */}
+      {section === 'categories' && (
+        <div className="space-y-6">
+          <div className="poster-card rounded-2xl p-4 flex flex-wrap items-center justify-between gap-4">
+            <div className="flex flex-wrap gap-2">
+              {categories.map((c) => (
+                <button
+                  key={c.id}
+                  type="button"
+                  onClick={() => setSelectedCatId(c.id)}
+                  className={`min-h-[44px] px-4 rounded-xl text-sm font-semibold cursor-pointer ${
+                    activeCat?.id === c.id
+                      ? 'bg-[#6FF3F0] text-[#042836]'
+                      : 'bg-[#042430] text-white border border-white/10'
+                  }`}
+                >
+                  {c.name}
+                </button>
+              ))}
+            </div>
+
+            <form onSubmit={createCategory} className="flex flex-wrap gap-2">
+              <input
+                type="text"
+                value={newCatName}
+                onChange={(e) => setNewCatName(e.target.value)}
+                placeholder="Kategori baru..."
+                className="min-h-[44px] rounded-xl bg-[#042430] border border-cyan-400/25 px-3 text-sm text-white"
+              />
+              <select
+                value={newCatTier}
+                onChange={(e) => setNewCatTier(e.target.value as CategoryTier)}
+                className="min-h-[44px] rounded-xl bg-[#042430] border border-cyan-400/25 px-3 text-sm text-white"
+              >
+                <option value="gold">Gold</option>
+                <option value="silver">Silver</option>
+                <option value="bronze">Bronze</option>
+                <option value="open">Open</option>
+              </select>
+              <button type="submit" className="min-h-[44px] px-4 rounded-xl bg-[#E0A92E] text-[#042836] font-bold text-sm inline-flex items-center gap-1.5 cursor-pointer">
+                <Plus className="w-4 h-4" />
+                <span>Tambah Kategori</span>
+              </button>
+            </form>
+          </div>
+
+          {activeCat && (
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+              <div className="lg:col-span-6 poster-card rounded-2xl p-5 space-y-4">
+                <h3 className="font-display text-2xl font-bold uppercase text-[#E0A92E]">
+                  Format & Aturan Skor — {activeCat.name}
+                </h3>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label htmlFor="cat-format" className="block text-xs text-cyan-100/80 mb-1">Format Turnamen</label>
+                    <select
+                      id="cat-format"
+                      value={activeCat.format}
+                      onChange={(e) => updateActiveCategory({ format: e.target.value as CategoryFormat })}
+                      className="w-full min-h-[44px] rounded-xl bg-[#042430] border border-cyan-400/25 px-3 text-sm text-white"
+                    >
+                      <option value="group">Group (Round Robin)</option>
+                      <option value="knockout">Knockout (Single Elim)</option>
+                      <option value="group_knockout">Group + Knockout</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label htmlFor="cat-drawmode" className="block text-xs text-cyan-100/80 mb-1">Mode Undian</label>
+                    <select
+                      id="cat-drawmode"
+                      value={activeCat.drawMode}
+                      onChange={(e) => updateActiveCategory({ drawMode: e.target.value as 'pair' | 'individual' })}
+                      className="w-full min-h-[44px] rounded-xl bg-[#042430] border border-cyan-400/25 px-3 text-sm text-white"
+                    >
+                      <option value="pair">Pasangan Jadi</option>
+                      <option value="individual">Pemain Perorangan</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-3 gap-3">
+                  <div>
+                    <label htmlFor="cat-pools" className="block text-xs text-cyan-100/80 mb-1">Jumlah Pool</label>
+                    <input
+                      id="cat-pools"
+                      type="number"
+                      min={1}
+                      max={16}
+                      value={activeCat.poolCount}
+                      onChange={(e) => updateActiveCategory({ poolCount: Number(e.target.value) })}
+                      className="w-full min-h-[44px] rounded-xl bg-[#042430] border border-cyan-400/25 px-3 text-sm text-white"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="cat-adv" className="block text-xs text-cyan-100/80 mb-1">Lolos / Pool</label>
+                    <input
+                      id="cat-adv"
+                      type="number"
+                      min={1}
+                      max={8}
+                      value={activeCat.advancePerPool}
+                      onChange={(e) => updateActiveCategory({ advancePerPool: Number(e.target.value) })}
+                      className="w-full min-h-[44px] rounded-xl bg-[#042430] border border-cyan-400/25 px-3 text-sm text-white"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="cat-3rd" className="block text-xs text-cyan-100/80 mb-1">Rank 3 Terbaik</label>
+                    <input
+                      id="cat-3rd"
+                      type="number"
+                      min={0}
+                      max={4}
+                      value={activeCat.bestThirdCount}
+                      onChange={(e) => updateActiveCategory({ bestThirdCount: Number(e.target.value) })}
+                      className="w-full min-h-[44px] rounded-xl bg-[#042430] border border-cyan-400/25 px-3 text-sm text-white"
+                    />
+                  </div>
+                </div>
+
+                <label className="flex items-center gap-2.5 text-sm text-white cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={activeCat.hasThirdPlaceMatch}
+                    onChange={(e) => updateActiveCategory({ hasThirdPlaceMatch: e.target.checked })}
+                    className="w-5 h-5 accent-[#E0A92E]"
+                  />
+                  <span>Aktifkan pertandingan perebutan Juara 3</span>
+                </label>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-white/10">
+                  <div>
+                    <label htmlFor="cat-setfmt" className="block text-xs text-cyan-100/80 mb-1">Format Match Default</label>
+                    <select
+                      id="cat-setfmt"
+                      value={activeCat.defaultScoring.matchFormat}
+                      onChange={(e) => {
+                        const fmt = e.target.value as MatchSetFormat;
+                        const nextTarget =
+                          fmt === '1_set_4' ? 4 : fmt === '1_set_9' ? 9 : fmt === '1_set_6' ? 6 : activeCat.defaultScoring.targetGames || 6;
+                        updateActiveCategory({
+                          defaultScoring: normalizeScoringRules({
+                            ...activeCat.defaultScoring,
+                            matchFormat: fmt,
+                            targetGames: nextTarget,
+                            tiebreakAt: fmt === '1_set_9' ? 8 : nextTarget,
+                          }),
+                        });
+                      }}
+                      className="w-full min-h-[44px] rounded-xl bg-[#042430] border border-cyan-400/25 px-3 text-sm text-white"
+                    >
+                      <option value="1_set_4">1 Set ke 4 (TB 4-4)</option>
+                      <option value="1_set_6">1 Set ke 6 (TB 6-6)</option>
+                      <option value="1_set_9">1 Set ke 9 Pro Set (TB 8-8)</option>
+                      <option value="best_of_3">Best of 3 (2 Set Menang)</option>
+                      <option value="custom_1_set">Custom 1 Set Target Game</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label htmlFor="cat-deuce" className="block text-xs text-cyan-100/80 mb-1">Aturan Deuce (40-40)</label>
+                    <select
+                      id="cat-deuce"
+                      value={activeCat.defaultScoring.deuceMode}
+                      onChange={(e) =>
+                        updateActiveCategory({
+                          defaultScoring: normalizeScoringRules({
+                            ...activeCat.defaultScoring,
+                            deuceMode: e.target.value as DeuceMode,
+                          }),
+                        })
+                      }
+                      className="w-full min-h-[44px] rounded-xl bg-[#042430] border border-cyan-400/25 px-3 text-sm text-white"
+                    >
+                      <option value="golden_point">Golden Point</option>
+                      <option value="star_point">Star Point (FIP 2026)</option>
+                      <option value="advantage">Advantage</option>
+                    </select>
+                  </div>
+
+                  {(activeCat.defaultScoring.matchFormat === 'best_of_3' ||
+                    activeCat.defaultScoring.matchFormat === 'custom_1_set') && (
+                    <div className="sm:col-span-2">
+                      <label htmlFor="cat-target-games" className="block text-xs text-cyan-100/80 mb-1">
+                        Target Game per Set (Default: 6)
+                      </label>
+                      <select
+                        id="cat-target-games"
+                        value={activeCat.defaultScoring.targetGames}
+                        onChange={(e) => {
+                          const g = Number(e.target.value);
+                          updateActiveCategory({
+                            defaultScoring: normalizeScoringRules({
+                              ...activeCat.defaultScoring,
+                              targetGames: g,
+                              tiebreakAt: g,
+                            }),
+                          });
+                        }}
+                        className="w-full min-h-[44px] rounded-xl bg-[#042430] border border-cyan-400/25 px-3 text-sm text-white"
+                      >
+                        {[3, 4, 5, 6, 7, 8, 9, 10, 12].map((g) => (
+                          <option key={g} value={g}>{g} Game (Tie-Break di {g}-{g})</option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Tie-Break Order */}
+              <div className="lg:col-span-6 poster-card rounded-2xl p-5 space-y-4">
+                <h3 className="font-display text-2xl font-bold uppercase text-[#E0A92E]">
+                  Urutan Tie-Break Klasemen
+                </h3>
+                <p className="text-xs text-cyan-100/75">
+                  Atur prioritas pemecah seri bila poin klasemen sama:
+                </p>
+                <div className="space-y-2">
+                  {activeCat.tieBreakOrder.map((crit, idx) => (
+                    <div
+                      key={crit}
+                      className="rounded-xl bg-[#042430]/80 border border-white/10 px-3.5 py-2.5 flex items-center justify-between gap-3"
+                    >
+                      <div className="text-sm font-medium text-white">
+                        <span className="text-[#E0A92E] font-bold mr-2 tabular-score">{idx + 1}.</span>
+                        {TIEBREAK_LABELS[crit]}
+                      </div>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          disabled={idx === 0}
+                          aria-label={`Naikkan ${TIEBREAK_LABELS[crit]}`}
+                          onClick={() => moveTiebreak(idx, -1)}
+                          className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg bg-white/5 hover:bg-white/15 disabled:opacity-30 cursor-pointer"
+                        >
+                          <ArrowUp className="w-4 h-4" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={idx === activeCat.tieBreakOrder.length - 1}
+                          aria-label={`Turunkan ${TIEBREAK_LABELS[crit]}`}
+                          onClick={() => moveTiebreak(idx, 1)}
+                          className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg bg-white/5 hover:bg-white/15 disabled:opacity-30 cursor-pointer"
+                        >
+                          <ArrowDown className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {/* Per-Stage & Per-Round Scoring Rules */}
+              <div className="lg:col-span-12 poster-card rounded-2xl p-5 space-y-4">
+                <div>
+                  <h3 className="font-display text-2xl font-bold uppercase text-[#6FF3F0]">
+                    Aturan Skor per Babak / Stage ({activeCat.name})
+                  </h3>
+                  <p className="text-xs text-cyan-100/75 mt-1">
+                    Atur sistem skor berbeda untuk Fase Group, Knockout, atau babak tertentu seperti Final (misal: Group 1 Set ke 6 Golden Point, Final 2 Set Menang / Best of 3 ke 6 Game). Pengaturan per pertandingan juga tersedia di tab Jadwal &amp; Koreksi.
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+                  {(
+                    [
+                      ...(activeCat.format !== 'knockout'
+                        ? [{ key: 'group', label: 'Fase Group (Pool)' }]
+                        : []),
+                      ...(activeCat.format !== 'group'
+                        ? [
+                            { key: 'knockout', label: 'Knockout (Umum)' },
+                            { key: 'quarterfinal', label: 'Perempat Final' },
+                            { key: 'semifinal', label: 'Semifinal' },
+                            { key: 'third_place', label: 'Perebutan Juara 3' },
+                            { key: 'final', label: 'Final' },
+                          ]
+                        : []),
+                    ] as Array<{ key: string; label: string }>
+                  ).map(({ key, label }) => {
+                    const override = activeCat.roundScoringOverrides?.[key];
+                    const isCustom = Boolean(override);
+                    const effRule = normalizeScoringRules(override ?? activeCat.defaultScoring);
+                    const showTargetPicker =
+                      effRule.matchFormat === 'best_of_3' || effRule.matchFormat === 'custom_1_set';
+
+                    return (
+                      <div
+                        key={key}
+                        className={`rounded-xl p-4 border space-y-3 ${
+                          isCustom
+                            ? 'bg-[#042430]/95 border-[#6FF3F0]/45'
+                            : 'bg-[#042430]/55 border-white/10'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-display text-lg font-bold uppercase text-white">
+                            {label}
+                          </span>
+                          <label className="inline-flex items-center gap-2 text-xs text-cyan-100/85 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              aria-label={`Aktifkan aturan khusus ${label}`}
+                              checked={isCustom}
+                              onChange={(e) =>
+                                updateStageOverride(
+                                  key,
+                                  e.target.checked
+                                    ? normalizeScoringRules(
+                                        key === 'final'
+                                          ? {
+                                              ...activeCat.defaultScoring,
+                                              matchFormat: 'best_of_3',
+                                              targetGames: 6,
+                                              tiebreakAt: 6,
+                                            }
+                                          : activeCat.defaultScoring
+                                      )
+                                    : null
+                                )
+                              }
+                              className="w-4 h-4 accent-[#6FF3F0]"
+                            />
+                            <span>Khusus</span>
+                          </label>
+                        </div>
+
+                        {!isCustom ? (
+                          <p className="text-xs text-cyan-100/60">
+                            Ikuti aturan default: {formatScoringSummary(activeCat.defaultScoring)}
+                          </p>
+                        ) : (
+                          <div className="space-y-2.5">
+                            <div>
+                              <label
+                                htmlFor={`ovr-fmt-${key}`}
+                                className="block text-[11px] text-cyan-100/75 mb-1"
+                              >
+                                Format Match ({label})
+                              </label>
+                              <select
+                                id={`ovr-fmt-${key}`}
+                                value={effRule.matchFormat}
+                                onChange={(e) => {
+                                  const fmt = e.target.value as MatchSetFormat;
+                                  const g =
+                                    fmt === '1_set_4'
+                                      ? 4
+                                      : fmt === '1_set_9'
+                                        ? 9
+                                        : fmt === '1_set_6'
+                                          ? 6
+                                          : effRule.targetGames || 6;
+                                  updateStageOverride(key, {
+                                    ...effRule,
+                                    matchFormat: fmt,
+                                    targetGames: g,
+                                    tiebreakAt: fmt === '1_set_9' ? 8 : g,
+                                  });
+                                }}
+                                className="w-full min-h-[40px] rounded-lg bg-[#031B24] border border-white/15 px-2.5 text-xs text-white"
+                              >
+                                <option value="1_set_4">1 Set ke 4 Game</option>
+                                <option value="1_set_6">1 Set ke 6 Game</option>
+                                <option value="1_set_9">1 Set ke 9 Pro Set</option>
+                                <option value="best_of_3">Best of 3 (2 Set Menang)</option>
+                                <option value="custom_1_set">Custom 1 Set Target Game</option>
+                              </select>
+                            </div>
+
+                            {showTargetPicker && (
+                              <div>
+                                <label
+                                  htmlFor={`ovr-games-${key}`}
+                                  className="block text-[11px] text-cyan-100/75 mb-1"
+                                >
+                                  Target Game per Set ({label})
+                                </label>
+                                <select
+                                  id={`ovr-games-${key}`}
+                                  value={effRule.targetGames}
+                                  onChange={(e) => {
+                                    const g = Number(e.target.value);
+                                    updateStageOverride(key, {
+                                      ...effRule,
+                                      targetGames: g,
+                                      tiebreakAt: g,
+                                    });
+                                  }}
+                                  className="w-full min-h-[40px] rounded-lg bg-[#031B24] border border-white/15 px-2.5 text-xs text-white"
+                                >
+                                  {[3, 4, 5, 6, 7, 8, 9, 10, 12].map((g) => (
+                                    <option key={g} value={g}>
+                                      {g} Game (TB {g}-{g})
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+                            )}
+
+                            <div>
+                              <label
+                                htmlFor={`ovr-deuce-${key}`}
+                                className="block text-[11px] text-cyan-100/75 mb-1"
+                              >
+                                Aturan Deuce ({label})
+                              </label>
+                              <select
+                                id={`ovr-deuce-${key}`}
+                                value={effRule.deuceMode}
+                                onChange={(e) =>
+                                  updateStageOverride(key, {
+                                    ...effRule,
+                                    deuceMode: e.target.value as DeuceMode,
+                                  })
+                                }
+                                className="w-full min-h-[40px] rounded-lg bg-[#031B24] border border-white/15 px-2.5 text-xs text-white"
+                              >
+                                <option value="golden_point">Golden Point</option>
+                                <option value="star_point">Star Point (FIP 2026)</option>
+                                <option value="advantage">Advantage</option>
+                              </select>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* SECTION: TEAMS & EXCEL PASTE */}
+      {section === 'teams' && (
+        <div className="space-y-6">
+          <div className="flex flex-wrap gap-2">
+            {categories.map((c) => (
+              <button
+                key={c.id}
+                type="button"
+                onClick={() => setSelectedCatId(c.id)}
+                className={`min-h-[44px] px-4 rounded-xl text-sm font-semibold cursor-pointer ${
+                  activeCat?.id === c.id
+                    ? 'bg-[#6FF3F0] text-[#042836]'
+                    : 'bg-[#063A4E] text-white border border-white/10'
+                }`}
+              >
+                {c.name} ({teams.filter((t) => t.categoryId === c.id).length})
+              </button>
+            ))}
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            <div className="lg:col-span-5 space-y-6">
+              <form onSubmit={addTeam} className="poster-card rounded-2xl p-5 space-y-3">
+                <h3 className="font-display text-xl font-bold uppercase text-[#E0A92E]">
+                  Tambah Peserta ({activeCat?.name})
+                </h3>
+                <input
+                  type="text"
+                  value={teamName}
+                  onChange={(e) => setTeamName(e.target.value)}
+                  placeholder="Nama Pasangan (opsional)"
+                  className="w-full min-h-[44px] rounded-xl bg-[#042430] border border-cyan-400/25 px-3 text-sm text-white"
+                />
+                <div className="grid grid-cols-2 gap-2">
+                  <input
+                    type="text"
+                    required
+                    value={player1}
+                    onChange={(e) => setPlayer1(e.target.value)}
+                    placeholder="Pemain 1 *"
+                    className="w-full min-h-[44px] rounded-xl bg-[#042430] border border-cyan-400/25 px-3 text-sm text-white"
+                  />
+                  <input
+                    type="text"
+                    value={player2}
+                    onChange={(e) => setPlayer2(e.target.value)}
+                    placeholder="Pemain 2"
+                    className="w-full min-h-[44px] rounded-xl bg-[#042430] border border-cyan-400/25 px-3 text-sm text-white"
+                  />
+                </div>
+                <input
+                  type="number"
+                  min={1}
+                  value={seed}
+                  onChange={(e) => setSeed(e.target.value)}
+                  placeholder="Seed unggulan (opsional, mis. 1)"
+                  className="w-full min-h-[44px] rounded-xl bg-[#042430] border border-cyan-400/25 px-3 text-sm text-white"
+                />
+                <button type="submit" className="w-full min-h-[48px] rounded-xl bg-[#E0A92E] text-[#042836] font-bold text-sm cursor-pointer">
+                  Tambah Peserta
+                </button>
+              </form>
+
+              <form onSubmit={importBulkTeams} className="poster-card rounded-2xl p-5 space-y-3">
+                <div className="flex items-center gap-2 text-[#6FF3F0]">
+                  <ClipboardPaste className="w-4 h-4" />
+                  <h3 className="font-display text-xl font-bold uppercase">
+                    Tempel Daftar dari Excel
+                  </h3>
+                </div>
+                <p className="text-xs text-cyan-100/70">
+                  Format per baris: <code>Nama Tim [tab/koma] Pemain 1 [tab/koma] Pemain 2 [tab/koma] Seed</code> atau cukup <code>Pemain 1, Pemain 2</code>.
+                </p>
+                <textarea
+                  rows={4}
+                  value={bulkText}
+                  onChange={(e) => setBulkText(e.target.value)}
+                  placeholder="Contoh:&#10;Tim Elang, Andi, Budi, 1&#10;Candra, Doni"
+                  className="w-full rounded-xl bg-[#042430] border border-cyan-400/25 p-3 text-sm text-white"
+                />
+                <button type="submit" className="w-full min-h-[48px] rounded-xl bg-[#6FF3F0] text-[#042836] font-bold text-sm cursor-pointer">
+                  Impor Daftar Peserta
+                </button>
+              </form>
+            </div>
+
+            <div className="lg:col-span-7 poster-card rounded-2xl p-5 space-y-3">
+              <h3 className="font-display text-xl font-bold uppercase text-white">
+                Daftar Peserta {activeCat?.name} ({catTeams.length})
+              </h3>
+              <div className="divide-y divide-white/10 max-h-[540px] overflow-y-auto">
+                {catTeams.map((t) => (
+                  <div key={t.id} className="py-3 flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="font-semibold text-sm text-white truncate">
+                        {t.seed ? <span className="text-[#E0A92E] mr-1.5">[Seed {t.seed}]</span> : null}
+                        {t.name}
+                      </div>
+                      <div className="text-xs text-cyan-100/65">
+                        {t.player1} / {t.player2}
+                        {t.pool ? ` · Pool ${t.pool}${t.poolPosition ?? ''}` : ' · Belum diundi'}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      aria-label={`Hapus peserta ${t.name}`}
+                      onClick={() => deleteTeam(t.id)}
+                      className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg text-red-300 hover:bg-red-950/40 cursor-pointer shrink-0"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* SECTION: MATCHES & SCORE CORRECTION */}
+      {section === 'matches' && activeCat && (
+        <div className="space-y-6">
+          <div className="poster-card rounded-2xl p-4 flex flex-wrap items-center justify-between gap-4">
+            <div className="flex flex-wrap gap-2">
+              {categories.map((c) => (
+                <button
+                  key={c.id}
+                  type="button"
+                  onClick={() => setSelectedCatId(c.id)}
+                  className={`min-h-[44px] px-4 rounded-xl text-sm font-semibold cursor-pointer ${
+                    activeCat.id === c.id
+                      ? 'bg-[#6FF3F0] text-[#042836]'
+                      : 'bg-[#042430] text-white border border-white/10'
+                  }`}
+                >
+                  {c.name}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              {activeCat.format !== 'knockout' && (
+                <button
+                  type="button"
+                  onClick={() => generateMatches('group')}
+                  className="min-h-[44px] px-4 rounded-xl bg-[#E0A92E] text-[#042836] font-bold text-sm cursor-pointer"
+                >
+                  Buat Jadwal Group (Round Robin)
+                </button>
+              )}
+              {activeCat.format !== 'group' && (
+                <button
+                  type="button"
+                  onClick={() => generateMatches('knockout')}
+                  className="min-h-[44px] px-4 rounded-xl bg-[#6FF3F0] text-[#042836] font-bold text-sm cursor-pointer"
+                >
+                  Buat / Lanjutkan Bagan Knockout
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="poster-card rounded-2xl divide-y divide-white/10">
+            {catMatches.length === 0 ? (
+              <div className="p-8 text-center text-sm text-cyan-100/70">
+                Belum ada pertandingan di kategori ini. Undi pool lalu klik Buat Jadwal.
+              </div>
+            ) : (
+              catMatches.map((m) => {
+                const tA = m.teamAId ? teamMap.get(m.teamAId) : undefined;
+                const tB = m.teamBId ? teamMap.get(m.teamBId) : undefined;
+                const effRules = getEffectiveMatchRules(activeCat, m);
+                return (
+                  <div key={m.id} className="p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                    <div>
+                      <div className="text-xs text-cyan-100/70">
+                        {m.roundLabel} · Status: <strong className="text-[#6FF3F0] uppercase">{m.status}</strong>
+                      </div>
+                      <div className="font-semibold text-white">
+                        {tA?.name ?? m.teamALabel} vs {tB?.name ?? m.teamBLabel}
+                      </div>
+                      <div className="text-xs text-cyan-100/75 mt-0.5">
+                        Aturan: <span className={m.scoringOverride ? 'text-[#E0A92E] font-semibold' : 'text-[#6FF3F0]/90'}>
+                          {formatScoringSummary(effRules)}
+                        </span>
+                        {m.scoringOverride ? ' (Khusus Match)' : ''}
+                      </div>
+                      {m.scoreState.sets.length > 0 && (
+                        <div className="text-xs text-[#E0A92E] tabular-score">
+                          Skor: {m.scoreState.sets.map((s) => `${s.a}-${s.b}`).join(', ')}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <select
+                        aria-label="Pilih lapangan"
+                        value={m.courtNumber ?? 1}
+                        onChange={(e) => updateMatchAssignment(m.id, { courtNumber: Number(e.target.value) })}
+                        className="min-h-[40px] rounded-lg bg-[#042430] border border-white/15 px-2.5 text-xs text-white"
+                      >
+                        {Array.from({ length: tournament.courtCount }, (_, i) => i + 1).map((cNum) => (
+                          <option key={cNum} value={cNum}>Lapangan {cNum}</option>
+                        ))}
+                      </select>
+
+                      <input
+                        type="text"
+                        aria-label="Jam pertandingan"
+                        defaultValue={m.scheduledTime ?? ''}
+                        placeholder="Jam (09:30)"
+                        onBlur={(e) => updateMatchAssignment(m.id, { scheduledTime: e.target.value })}
+                        className="w-24 min-h-[40px] rounded-lg bg-[#042430] border border-white/15 px-2.5 text-xs text-white"
+                      />
+
+                      <select
+                        aria-label="Tugaskan wasit"
+                        value={m.assignedRefereeId ?? ''}
+                        onChange={(e) => updateMatchAssignment(m.id, { assignedRefereeId: e.target.value })}
+                        className="min-h-[40px] rounded-lg bg-[#042430] border border-white/15 px-2.5 text-xs text-white"
+                      >
+                        <option value="">Semua Wasit</option>
+                        {referees.map((u) => (
+                          <option key={u.id} value={u.id}>{u.name}</option>
+                        ))}
+                      </select>
+
+                      <button
+                        type="button"
+                        aria-label={`Atur aturan skor ${tA?.name ?? m.teamALabel ?? 'Tim A'} vs ${tB?.name ?? m.teamBLabel ?? 'Tim B'}`}
+                        onClick={() => openMatchRuleModal(m)}
+                        className={`min-h-[40px] px-3 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
+                          m.scoringOverride
+                            ? 'bg-[#E0A92E]/20 border border-[#E0A92E]/50 text-[#E0A92E]'
+                            : 'bg-[#042430] border border-white/15 text-cyan-100 hover:bg-white/10'
+                        }`}
+                      >
+                        <Sliders className="w-3.5 h-3.5" />
+                        <span>Aturan Skor</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCorrectMatch(m);
+                          setCorrectSets(
+                            m.scoreState.sets.length > 0
+                              ? m.scoreState.sets.map((s) => ({ a: String(s.a), b: String(s.b) }))
+                              : [{ a: '6', b: '4' }]
+                          );
+                        }}
+                        className="min-h-[40px] px-3 rounded-lg bg-white/10 hover:bg-white/15 text-xs font-semibold text-white inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                        <span>Koreksi Skor</span>
+                      </button>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* SECTION: USERS & AUDIT LOGS */}
+      {section === 'users_logs' && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+          <div className="lg:col-span-5 poster-card rounded-2xl p-5 space-y-4">
+            <h3 className="font-display text-2xl font-bold uppercase text-[#E0A92E]">
+              Akun Wasit & Panitia
+            </h3>
+            <form onSubmit={createUser} className="space-y-3">
+              <input
+                type="text"
+                required
+                value={userName}
+                onChange={(e) => setUserName(e.target.value)}
+                placeholder="Nama Wasit / Panitia"
+                className="w-full min-h-[44px] rounded-xl bg-[#042430] border border-cyan-400/25 px-3 text-sm text-white"
+              />
+              <input
+                type="email"
+                required
+                value={userEmail}
+                onChange={(e) => setUserEmail(e.target.value)}
+                placeholder="Email login"
+                className="w-full min-h-[44px] rounded-xl bg-[#042430] border border-cyan-400/25 px-3 text-sm text-white"
+              />
+              <div className="grid grid-cols-2 gap-2">
+                <input
+                  type="password"
+                  required
+                  minLength={6}
+                  value={userPassword}
+                  onChange={(e) => setUserPassword(e.target.value)}
+                  placeholder="Password (min 6)"
+                  className="w-full min-h-[44px] rounded-xl bg-[#042430] border border-cyan-400/25 px-3 text-sm text-white"
+                />
+                <select
+                  value={userRole}
+                  onChange={(e) => setUserRole(e.target.value as 'referee' | 'admin')}
+                  className="w-full min-h-[44px] rounded-xl bg-[#042430] border border-cyan-400/25 px-3 text-sm text-white"
+                >
+                  <option value="referee">Wasit</option>
+                  <option value="admin">Admin</option>
+                </select>
+              </div>
+              <button type="submit" className="w-full min-h-[48px] rounded-xl bg-[#6FF3F0] text-[#042836] font-bold text-sm inline-flex items-center justify-center gap-2 cursor-pointer">
+                <UserPlus className="w-4 h-4" />
+                <span>Buat Akun</span>
+              </button>
+            </form>
+
+            <div className="divide-y divide-white/10 pt-2">
+              {users.map((u) => (
+                <div key={u.id} className="py-2.5 flex items-center justify-between gap-2 text-sm">
+                  <div>
+                    <div className="font-semibold text-white">{u.name}</div>
+                    <div className="text-xs text-cyan-100/65">{u.email} · {u.role}</div>
+                  </div>
+                  <button
+                    type="button"
+                    aria-label={`Hapus akun ${u.email}`}
+                    onClick={() => deleteUser(u.id)}
+                    className="min-h-[36px] min-w-[36px] flex items-center justify-center text-red-300 hover:bg-red-950/40 rounded-lg cursor-pointer"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="lg:col-span-7 poster-card rounded-2xl p-5 space-y-3">
+            <h3 className="font-display text-2xl font-bold uppercase text-white">
+              Log Audit Aktivitas
+            </h3>
+            <div className="divide-y divide-white/10 max-h-[520px] overflow-y-auto text-xs">
+              {auditLogs.map((log) => (
+                <div key={log.id} className="py-2.5 space-y-0.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-bold text-[#E0A92E]">{log.action}</span>
+                    <span className="text-cyan-100/50">{new Date(log.createdAt).toLocaleString('id-ID')}</span>
+                  </div>
+                  {log.details && <div className="text-white">{log.details}</div>}
+                  <div className="text-cyan-100/70">
+                    Pelaku: {log.actorEmail} {log.reason ? `· Alasan: ${log.reason}` : ''}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Impact Confirmation Modal when updating active category */}
+      {catConfirmPayload && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4" role="dialog" aria-modal="true">
+          <div className="poster-card w-full max-w-md rounded-2xl p-6 space-y-4">
+            <h3 className="font-display text-2xl font-bold uppercase text-[#E0A92E]">
+              Konfirmasi Perubahan Aturan
+            </h3>
+            <p className="text-sm text-cyan-100/85">
+              Sudah ada pertandingan berjalan atau selesai pada kategori ini. Mengubah aturan skor atau format akan dicatat di log audit dan menghitung ulang klasemen. Lanjutkan?
+            </p>
+            <div className="flex justify-end gap-3">
+              <button
+                type="button"
+                onClick={() => setCatConfirmPayload(null)}
+                className="min-h-[44px] px-4 rounded-xl bg-white/10 text-white text-sm cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                onClick={() => updateActiveCategory(catConfirmPayload, true)}
+                className="min-h-[44px] px-5 rounded-xl bg-[#E0A92E] text-[#042836] font-bold text-sm cursor-pointer"
+              >
+                Ya, Simpan Perubahan
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Admin Score Correction Modal */}
+      {correctMatch && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4" role="dialog" aria-modal="true">
+          <form onSubmit={submitScoreCorrection} className="poster-card w-full max-w-md rounded-2xl p-6 space-y-4">
+            <h3 className="font-display text-2xl font-bold uppercase text-white">
+              Koreksi Skor Admin
+            </h3>
+            <p className="text-xs text-cyan-100/75">
+              {(correctMatch.teamAId && teamMap.get(correctMatch.teamAId)?.name) || correctMatch.teamALabel} vs{' '}
+              {(correctMatch.teamBId && teamMap.get(correctMatch.teamBId)?.name) || correctMatch.teamBLabel}
+            </p>
+            <div className="space-y-3">
+              {correctSets.map((st, idx) => (
+                <div key={idx} className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label htmlFor={`corr-a-${idx}`} className="block text-xs text-cyan-100/80 mb-1">
+                      Set {idx + 1} — Tim A
+                    </label>
+                    <input
+                      id={`corr-a-${idx}`}
+                      type="number"
+                      min={0}
+                      max={21}
+                      value={st.a}
+                      onChange={(e) =>
+                        setCorrectSets((prev) =>
+                          prev.map((item, i) => (i === idx ? { ...item, a: e.target.value } : item))
+                        )
+                      }
+                      className="w-full min-h-[44px] rounded-xl bg-[#042430] border border-cyan-400/25 px-3 text-white"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor={`corr-b-${idx}`} className="block text-xs text-cyan-100/80 mb-1">
+                      Set {idx + 1} — Tim B
+                    </label>
+                    <input
+                      id={`corr-b-${idx}`}
+                      type="number"
+                      min={0}
+                      max={21}
+                      value={st.b}
+                      onChange={(e) =>
+                        setCorrectSets((prev) =>
+                          prev.map((item, i) => (i === idx ? { ...item, b: e.target.value } : item))
+                        )
+                      }
+                      className="w-full min-h-[44px] rounded-xl bg-[#042430] border border-cyan-400/25 px-3 text-white"
+                    />
+                  </div>
+                </div>
+              ))}
+              <div className="flex gap-2">
+                {correctSets.length < 3 && (
+                  <button
+                    type="button"
+                    onClick={() => setCorrectSets((prev) => [...prev, { a: '6', b: '4' }])}
+                    className="min-h-[36px] px-3 rounded-lg bg-white/10 text-xs text-cyan-100 cursor-pointer"
+                  >
+                    + Tambah Set
+                  </button>
+                )}
+                {correctSets.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => setCorrectSets((prev) => prev.slice(0, -1))}
+                    className="min-h-[36px] px-3 rounded-lg bg-white/10 text-xs text-red-200 cursor-pointer"
+                  >
+                    Hapus Set Terakhir
+                  </button>
+                )}
+              </div>
+            </div>
+            <div>
+              <label htmlFor="corr-reason" className="block text-xs text-cyan-100/80 mb-1">Alasan Koreksi (Wajib)</label>
+              <input id="corr-reason" type="text" required value={correctReason} onChange={(e) => setCorrectReason(e.target.value)} placeholder="Contoh: Salah pencatatan game terakhir" className="w-full min-h-[44px] rounded-xl bg-[#042430] border border-cyan-400/25 px-3 text-white" />
+            </div>
+            <div className="flex justify-end gap-3">
+              <button type="button" onClick={() => setCorrectMatch(null)} className="min-h-[44px] px-4 rounded-xl bg-white/10 text-white text-sm cursor-pointer">
+                Batal
+              </button>
+              <button type="submit" className="min-h-[44px] px-5 rounded-xl bg-[#E0A92E] text-[#042836] font-bold text-sm cursor-pointer">
+                Simpan Koreksi
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Per-Match Scoring Rule Override Modal */}
+      {ruleMatch && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4" role="dialog" aria-modal="true">
+          <form onSubmit={saveMatchRuleOverride} className="poster-card w-full max-w-md rounded-2xl p-6 space-y-4">
+            <h3 className="font-display text-2xl font-bold uppercase text-[#6FF3F0]">
+              Aturan Skor Pertandingan
+            </h3>
+            <p className="text-xs text-cyan-100/80">
+              {ruleMatch.roundLabel}: {(ruleMatch.teamAId && teamMap.get(ruleMatch.teamAId)?.name) || ruleMatch.teamALabel} vs{' '}
+              {(ruleMatch.teamBId && teamMap.get(ruleMatch.teamBId)?.name) || ruleMatch.teamBLabel}
+            </p>
+
+            <label className="flex items-center gap-2.5 text-sm text-white cursor-pointer">
+              <input
+                type="checkbox"
+                checked={ruleUseCustom}
+                onChange={(e) => setRuleUseCustom(e.target.checked)}
+                className="w-5 h-5 accent-[#E0A92E]"
+              />
+              <span>Gunakan aturan skor khusus hanya untuk match ini</span>
+            </label>
+
+            {!ruleUseCustom ? (
+              <div className="rounded-xl bg-[#042430] border border-white/10 p-3 text-xs text-cyan-100/80">
+                Mengikuti aturan babak/kategori:{' '}
+                <strong className="text-white">
+                  {formatScoringSummary(getEffectiveMatchRules(activeCat, { ...ruleMatch, scoringOverride: null }))}
+                </strong>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                <div>
+                  <label htmlFor="match-rule-fmt" className="block text-xs text-cyan-100/80 mb-1">Format Match</label>
+                  <select
+                    id="match-rule-fmt"
+                    value={ruleDraft.matchFormat}
+                    onChange={(e) => {
+                      const fmt = e.target.value as MatchSetFormat;
+                      const g =
+                        fmt === '1_set_4'
+                          ? 4
+                          : fmt === '1_set_9'
+                            ? 9
+                            : fmt === '1_set_6'
+                              ? 6
+                              : ruleDraft.targetGames || 6;
+                      setRuleDraft(
+                        normalizeScoringRules({
+                          ...ruleDraft,
+                          matchFormat: fmt,
+                          targetGames: g,
+                          tiebreakAt: fmt === '1_set_9' ? 8 : g,
+                        })
+                      );
+                    }}
+                    className="w-full min-h-[44px] rounded-xl bg-[#042430] border border-cyan-400/25 px-3 text-sm text-white"
+                  >
+                    <option value="1_set_4">1 Set ke 4 Game</option>
+                    <option value="1_set_6">1 Set ke 6 Game</option>
+                    <option value="1_set_9">1 Set ke 9 Pro Set</option>
+                    <option value="best_of_3">Best of 3 (2 Set Menang)</option>
+                    <option value="custom_1_set">Custom 1 Set Target Game</option>
+                  </select>
+                </div>
+
+                {(ruleDraft.matchFormat === 'best_of_3' || ruleDraft.matchFormat === 'custom_1_set') && (
+                  <div>
+                    <label htmlFor="match-rule-games" className="block text-xs text-cyan-100/80 mb-1">
+                      Target Game per Set
+                    </label>
+                    <select
+                      id="match-rule-games"
+                      value={ruleDraft.targetGames}
+                      onChange={(e) => {
+                        const g = Number(e.target.value);
+                        setRuleDraft(
+                          normalizeScoringRules({
+                            ...ruleDraft,
+                            targetGames: g,
+                            tiebreakAt: g,
+                          })
+                        );
+                      }}
+                      className="w-full min-h-[44px] rounded-xl bg-[#042430] border border-cyan-400/25 px-3 text-sm text-white"
+                    >
+                      {[3, 4, 5, 6, 7, 8, 9, 10, 12].map((g) => (
+                        <option key={g} value={g}>{g} Game (Tie-Break {g}-{g})</option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                <div>
+                  <label htmlFor="match-rule-deuce" className="block text-xs text-cyan-100/80 mb-1">Aturan Deuce (40-40)</label>
+                  <select
+                    id="match-rule-deuce"
+                    value={ruleDraft.deuceMode}
+                    onChange={(e) =>
+                      setRuleDraft(
+                        normalizeScoringRules({
+                          ...ruleDraft,
+                          deuceMode: e.target.value as DeuceMode,
+                        })
+                      )
+                    }
+                    className="w-full min-h-[44px] rounded-xl bg-[#042430] border border-cyan-400/25 px-3 text-sm text-white"
+                  >
+                    <option value="golden_point">Golden Point</option>
+                    <option value="star_point">Star Point (FIP 2026)</option>
+                    <option value="advantage">Advantage</option>
+                  </select>
+                </div>
+              </div>
+            )}
+
+            <div className="flex justify-end gap-3 pt-1">
+              <button
+                type="button"
+                onClick={() => setRuleMatch(null)}
+                className="min-h-[44px] px-4 rounded-xl bg-white/10 text-white text-sm cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                className="min-h-[44px] px-5 rounded-xl bg-[#6FF3F0] text-[#042836] font-bold text-sm cursor-pointer"
+              >
+                Simpan Aturan Match
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Tournament Reset Confirmation Modal */}
+      {resetConfirmMode && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4" role="dialog" aria-modal="true">
+          <form onSubmit={handleResetTournament} className="poster-card w-full max-w-md rounded-2xl p-6 space-y-4 border border-red-400/35">
+            <h3 className="font-display text-2xl font-bold uppercase text-red-300">
+              {resetConfirmMode === 'full'
+                ? 'Konfirmasi Reset Semua Data'
+                : 'Konfirmasi Reset Kecuali Peserta & Aturan'}
+            </h3>
+            <p className="text-sm text-cyan-100/85">
+              {resetConfirmMode === 'full'
+                ? 'Semua peserta, pool, jadwal pertandingan, skor, log audit, dan kategori kustom akan dihapus untuk memulai dari nol. Tindakan ini tidak dapat dibatalkan.'
+                : 'Semua jadwal pertandingan, skor, dan undian pool akan dihapus, namun daftar peserta dan aturan game tiap kategori tetap dipertahankan.'}
+            </p>
+            <div>
+              <label htmlFor="reset-reason" className="block text-xs text-cyan-100/80 mb-1">
+                Catatan / Alasan (Opsional)
+              </label>
+              <input
+                id="reset-reason"
+                type="text"
+                value={resetReason}
+                onChange={(e) => setResetReason(e.target.value)}
+                placeholder="Contoh: Persiapan turnamen baru"
+                className="w-full min-h-[44px] rounded-xl bg-[#042430] border border-cyan-400/25 px-3 text-sm text-white"
+              />
+            </div>
+            <div className="flex justify-end gap-3">
+              <button
+                type="button"
+                disabled={resetBusy}
+                onClick={() => setResetConfirmMode(null)}
+                className="min-h-[44px] px-4 rounded-xl bg-white/10 text-white text-sm cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                disabled={resetBusy}
+                className={`min-h-[44px] px-5 rounded-xl font-bold text-sm cursor-pointer ${
+                  resetConfirmMode === 'full'
+                    ? 'bg-red-500 text-white'
+                    : 'bg-[#E0A92E] text-[#042836]'
+                }`}
+              >
+                {resetBusy ? 'Memproses...' : 'Ya, Jalankan Reset'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+    </div>
+  );
+};

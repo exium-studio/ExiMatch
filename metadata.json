@@ -1,0 +1,6 @@
+{
+  "name": "Padel Open 2027 Bani Sarbini Cup",
+  "description": "Aplikasi manajemen turnamen padel mobile-first: drawing pool roulette, jadwal pertandingan, live score realtime, klasemen otomatis, dan bagan knockout.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
