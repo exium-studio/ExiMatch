@@ -238,36 +238,40 @@ export function generateKnockoutBracket(params: {
     r1[i].teamBId = entryB?.teamId ?? null;
     r1[i].teamBLabel = entryB ? entryB.label : 'BYE';
 
-    // Handle BYE auto-advance
+    // Handle BYE auto-advance (only advance once real teamId is assigned; keep skeleton pending if still undrawn)
     if (entryA && !entryB) {
       r1[i].isBye = true;
-      r1[i].status = 'finished';
-      r1[i].winnerId = entryA.teamId;
-      if (r1[i].nextMatchId && rounds[1]) {
-        const parent = rounds[1].find((m) => m.id === r1[i].nextMatchId);
-        if (parent) {
-          if (r1[i].nextMatchSlot === 'A') {
-            parent.teamAId = entryA.teamId;
-            parent.teamALabel = entryA.label;
-          } else {
-            parent.teamBId = entryA.teamId;
-            parent.teamBLabel = entryA.label;
+      if (entryA.teamId) {
+        r1[i].status = 'finished';
+        r1[i].winnerId = entryA.teamId;
+        if (r1[i].nextMatchId && rounds[1]) {
+          const parent = rounds[1].find((m) => m.id === r1[i].nextMatchId);
+          if (parent) {
+            if (r1[i].nextMatchSlot === 'A') {
+              parent.teamAId = entryA.teamId;
+              parent.teamALabel = entryA.label;
+            } else {
+              parent.teamBId = entryA.teamId;
+              parent.teamBLabel = entryA.label;
+            }
           }
         }
       }
     } else if (!entryA && entryB) {
       r1[i].isBye = true;
-      r1[i].status = 'finished';
-      r1[i].winnerId = entryB.teamId;
-      if (r1[i].nextMatchId && rounds[1]) {
-        const parent = rounds[1].find((m) => m.id === r1[i].nextMatchId);
-        if (parent) {
-          if (r1[i].nextMatchSlot === 'A') {
-            parent.teamAId = entryB.teamId;
-            parent.teamALabel = entryB.label;
-          } else {
-            parent.teamBId = entryB.teamId;
-            parent.teamBLabel = entryB.label;
+      if (entryB.teamId) {
+        r1[i].status = 'finished';
+        r1[i].winnerId = entryB.teamId;
+        if (r1[i].nextMatchId && rounds[1]) {
+          const parent = rounds[1].find((m) => m.id === r1[i].nextMatchId);
+          if (parent) {
+            if (r1[i].nextMatchSlot === 'A') {
+              parent.teamAId = entryB.teamId;
+              parent.teamALabel = entryB.label;
+            } else {
+              parent.teamBId = entryB.teamId;
+              parent.teamBLabel = entryB.label;
+            }
           }
         }
       }
@@ -323,4 +327,30 @@ export function buildCrossPoolQualifiers(
     entries.push({ teamId: third.teamId, label: third.teamName, seed: seedCounter++ });
   }
   return entries;
+}
+
+export interface BracketRoundGroup {
+  roundNumber: number;
+  label: string;
+  matches: Match[];
+}
+
+export function groupKnockoutMatches(koMatches: Match[]): {
+  mainBracketRounds: BracketRoundGroup[];
+  thirdPlaceMatch: Match | null;
+} {
+  const thirdPlaceMatch =
+    koMatches.find((m) => m.roundLabel === 'Perebutan Juara 3') ?? null;
+  const mainMatches = koMatches.filter((m) => m.roundLabel !== 'Perebutan Juara 3');
+  const roundNums = [...new Set(mainMatches.map((m) => m.roundNumber))].sort(
+    (a, b) => a - b
+  );
+  const mainBracketRounds = roundNums.map((r) => ({
+    roundNumber: r,
+    label: mainMatches.find((m) => m.roundNumber === r)?.roundLabel || `Babak ${r}`,
+    matches: mainMatches
+      .filter((m) => m.roundNumber === r)
+      .sort((a, b) => a.bracketPosition - b.bracketPosition),
+  }));
+  return { mainBracketRounds, thirdPlaceMatch };
 }

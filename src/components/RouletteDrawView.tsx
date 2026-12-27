@@ -1,14 +1,29 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import confetti from 'canvas-confetti';
-import { Maximize2, Minimize2, Play, RotateCcw, Sparkles, Target, Zap } from 'lucide-react';
 import {
+  GitBranch,
+  List,
+  Maximize2,
+  Minimize2,
+  Play,
+  RotateCcw,
+  Sparkles,
+  Target,
+  Zap,
+} from 'lucide-react';
+import { generateKnockoutBracket, groupKnockoutMatches } from '../lib/bracket';
+import {
+  buildKnockoutEntriesFromDraw,
+  buildKnockoutInitialPlan,
   computeSuspenseProgress,
   filterAuditLogsDuringSpin,
   getNextPoolSlot,
   maskActiveSpinTeams,
+  type KnockoutSlotInfo,
 } from '../lib/roulette';
-import type { AuditLog, Category, DrawSpinPayload, Team } from '../lib/types';
+import type { AuditLog, Category, DrawSpinPayload, Match, Team } from '../lib/types';
 import { apiRequest, playTickSound, playWinChime } from '../utils/api';
+import { TournamentBracketTree } from './KnockoutBracketTree';
 
 interface RouletteDrawViewProps {
   categories: Category[];
@@ -40,6 +55,7 @@ export const RouletteDrawView: React.FC<RouletteDrawViewProps> = ({
   onStateRefresh,
 }) => {
   const [selectedCatId, setSelectedCatId] = useState<string>(categories[0]?.id ?? '');
+  const [koViewMode, setKoViewMode] = useState<'tree' | 'list'>('tree');
   const [spinPhase, setSpinPhase] = useState<'idle' | 'fast' | 'slowdown'>('idle');
   const [isRevealed, setIsRevealed] = useState(false);
   const [autoSpinning, setAutoSpinning] = useState(false);
@@ -91,9 +107,9 @@ export const RouletteDrawView: React.FC<RouletteDrawViewProps> = ({
       maskActiveSpinTeams(
         rawDisplayTeams,
         bannerResult ?? lastDraw ?? null,
-        !hideInFlightResult && isRevealed
+        !hideInFlightResult
       ),
-    [rawDisplayTeams, bannerResult, lastDraw, hideInFlightResult, isRevealed]
+    [rawDisplayTeams, bannerResult, lastDraw, hideInFlightResult]
   );
 
   const rawDisplayLogs = hideInFlightResult ? idleSnapshotRef.current.auditLogs : auditLogs;
@@ -102,9 +118,9 @@ export const RouletteDrawView: React.FC<RouletteDrawViewProps> = ({
       filterAuditLogsDuringSpin(
         rawDisplayLogs,
         bannerResult ?? lastDraw ?? null,
-        !hideInFlightResult && isRevealed
+        !hideInFlightResult
       ),
-    [rawDisplayLogs, bannerResult, lastDraw, hideInFlightResult, isRevealed]
+    [rawDisplayLogs, bannerResult, lastDraw, hideInFlightResult]
   );
 
   const categoryTeams = useMemo(
@@ -142,19 +158,84 @@ export const RouletteDrawView: React.FC<RouletteDrawViewProps> = ({
     return Array.from({ length: count }, (_, i) => String.fromCharCode(65 + i));
   }, [category]);
 
+  const isKnockoutMode = category?.format === 'knockout';
+
+  const koPlan = useMemo(
+    () =>
+      isKnockoutMode && category
+        ? buildKnockoutInitialPlan(categoryTeams, category.drawMode)
+        : null,
+    [isKnockoutMode, category, categoryTeams]
+  );
+
   const upcomingPoolSlot = useMemo(
-    () => (undrawnTeams.length > 0 ? getNextPoolSlot(poolLetters, drawnTeams) : null),
-    [undrawnTeams.length, poolLetters, drawnTeams]
+    () =>
+      !isKnockoutMode && undrawnTeams.length > 0
+        ? getNextPoolSlot(poolLetters, drawnTeams)
+        : null,
+    [isKnockoutMode, undrawnTeams.length, poolLetters, drawnTeams]
   );
 
   const activeTargetTurn =
-    isSpinning && bannerResult && bannerResult.categoryId === category?.id
+    !isKnockoutMode &&
+    isSpinning &&
+    bannerResult &&
+    bannerResult.categoryId === category?.id
       ? {
           pool: bannerResult.pool,
           position: bannerResult.poolPosition,
           slotCode: `${bannerResult.pool}${bannerResult.poolPosition}`,
         }
       : upcomingPoolSlot;
+
+  const activeKoTurn =
+    isKnockoutMode && isSpinning && bannerResult && bannerResult.categoryId === category?.id
+      ? {
+          matchNumber: koPlan?.nextTurn?.matchNumber ?? 1,
+          side: koPlan?.nextTurn?.side ?? 'A',
+          rank: bannerResult.poolPosition,
+          slotCode: `#${bannerResult.poolPosition}`,
+          label: bannerResult.bracketSlotLabel ?? `Slot #${bannerResult.poolPosition}`,
+          opponentLabel: koPlan?.nextTurn?.opponentLabel ?? '',
+        }
+      : koPlan?.nextTurn ?? null;
+
+  const categoryTeamMap = useMemo(() => {
+    const map = new Map<string, Team>();
+    for (const t of categoryTeams) map.set(t.id, t);
+    return map;
+  }, [categoryTeams]);
+
+  const koTreeData = useMemo(() => {
+    if (!isKnockoutMode || !category) {
+      return { mainBracketRounds: [], thirdPlaceMatch: null as Match | null };
+    }
+    const entries = buildKnockoutEntriesFromDraw(categoryTeams, category.drawMode);
+    if (entries.length < 2) {
+      return { mainBracketRounds: [], thirdPlaceMatch: null as Match | null };
+    }
+    const previewMatches = generateKnockoutBracket({
+      categoryId: category.id,
+      entries,
+      hasThirdPlaceMatch: category.hasThirdPlaceMatch,
+    });
+    return groupKnockoutMatches(previewMatches);
+  }, [isKnockoutMode, category, categoryTeams]);
+
+  const activeTreeDrawSlot =
+    isKnockoutMode && activeKoTurn
+      ? {
+          roundNumber: 1,
+          matchPosition: activeKoTurn.matchNumber,
+          side: activeKoTurn.side,
+          isSpinning,
+        }
+      : null;
+
+  const highlightedKoTeamId =
+    isKnockoutMode && !isSpinning && isRevealed && bannerResult?.categoryId === category?.id
+      ? bannerResult.selectedTeamId
+      : null;
 
   // Cleanup animation on unmount
   useEffect(() => {
@@ -466,10 +547,12 @@ export const RouletteDrawView: React.FC<RouletteDrawViewProps> = ({
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h2 className="font-display text-3xl font-bold uppercase tracking-wide text-white">
-            Drawing Pool Roulette
+            {isKnockoutMode ? 'Drawing Bagan Awal Knockout' : 'Drawing Pool Roulette'}
           </h2>
           <p className="text-sm text-cyan-100/75">
-            Undian acak kriptografis di server · Seed disebar lebih dulu ke pool berbeda · Tersimpan di log audit
+            {isKnockoutMode
+              ? 'Undian acak di server mengisi langsung slot bagan awal · BYE otomatis untuk slot teratas · Tersimpan di log audit'
+              : 'Undian acak kriptografis di server · Seed disebar lebih dulu ke pool berbeda · Tersimpan di log audit'}
           </p>
         </div>
 
@@ -513,8 +596,60 @@ export const RouletteDrawView: React.FC<RouletteDrawViewProps> = ({
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Wheel Column */}
         <div className="lg:col-span-6 poster-card rounded-3xl p-6 flex flex-col items-center space-y-5">
-          {/* Active Pool Turn Banner */}
-          {activeTargetTurn ? (
+          {/* Active Pool or Knockout Bracket Turn Banner */}
+          {isKnockoutMode ? (
+            activeKoTurn ? (
+              <div
+                data-testid="roulette-turn-banner"
+                className={`w-full rounded-2xl px-4 py-3 border text-center transition-colors ${
+                  spinPhase === 'slowdown'
+                    ? 'bg-[#E0A92E]/15 border-[#E0A92E] shadow-[0_0_24px_rgba(224,169,46,0.2)]'
+                    : isSpinning
+                    ? 'bg-[#6FF3F0]/12 border-[#6FF3F0]/70'
+                    : 'bg-[#042430]/90 border-[#6FF3F0]/35'
+                }`}
+              >
+                <div className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-widest text-[#6FF3F0]">
+                  <Target className="w-3.5 h-3.5" />
+                  <span>
+                    {isSpinning
+                      ? 'Sedang Mengundi Bagan Awal Untuk'
+                      : 'Giliran Bagan Awal Berikutnya'}
+                  </span>
+                </div>
+                <div className="font-display text-2xl sm:text-3xl font-extrabold uppercase tracking-wide text-white mt-0.5">
+                  {activeKoTurn.label}{' '}
+                  {!activeKoTurn.label.includes(activeKoTurn.slotCode) && (
+                    <span className="text-[#E0A92E]">({activeKoTurn.slotCode})</span>
+                  )}
+                </div>
+                <div className="text-[11px] text-cyan-100/75 mt-0.5">
+                  {activeKoTurn.opponentLabel && (
+                    <span>
+                      Lawan: <strong className="text-[#E0A92E]">{activeKoTurn.opponentLabel}</strong>
+                    </span>
+                  )}
+                  {hasSeedPriority && !isSpinning && (
+                    <span>
+                      {activeKoTurn.opponentLabel ? ' · ' : ''}
+                      Prioritas peserta ber-Seed lebih dulu
+                    </span>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <div
+                data-testid="roulette-turn-banner"
+                className="w-full rounded-2xl px-4 py-3 border border-emerald-400/30 bg-emerald-950/30 text-center"
+              >
+                <div className="text-xs font-bold uppercase tracking-wider text-emerald-300">
+                  {(koPlan?.expectedCount ?? 0) < 2
+                    ? `Minimal 2 peserta di kategori ${category?.name} untuk mengisi bagan awal`
+                    : `Semua Slot Bagan Awal ${category?.name} Sudah Lengkap`}
+                </div>
+              </div>
+            )
+          ) : activeTargetTurn ? (
             <div
               data-testid="roulette-turn-banner"
               className={`w-full rounded-2xl px-4 py-3 border text-center transition-colors ${
@@ -599,7 +734,11 @@ export const RouletteDrawView: React.FC<RouletteDrawViewProps> = ({
                 ???
               </div>
               <div className="text-xs sm:text-sm text-cyan-100/80">
-                {spinPhase === 'slowdown'
+                {bannerResult.pool === 'KO' || isKnockoutMode
+                  ? spinPhase === 'slowdown'
+                    ? `Hampir berhenti! Siapa yang masuk ke ${bannerResult.bracketSlotLabel ?? `Slot #${bannerResult.poolPosition}`}?`
+                    : `Menentukan pengisi ${bannerResult.bracketSlotLabel ?? `Slot #${bannerResult.poolPosition}`}`
+                  : spinPhase === 'slowdown'
                   ? `Hampir berhenti! Siapa yang masuk ke Pool ${bannerResult.pool}${bannerResult.poolPosition}?`
                   : `Menentukan pengisi Pool ${bannerResult.pool} — Posisi ${bannerResult.poolPosition}`}
               </div>
@@ -620,8 +759,9 @@ export const RouletteDrawView: React.FC<RouletteDrawViewProps> = ({
                   {bannerResult.displayLabel}
                 </div>
                 <div className="text-sm font-semibold text-[#E0A92E]">
-                  Masuk ke Pool {bannerResult.pool} — Posisi {bannerResult.poolPosition} ({bannerResult.pool}
-                  {bannerResult.poolPosition})
+                  {bannerResult.pool === 'KO' || isKnockoutMode
+                    ? `Masuk ke ${bannerResult.bracketSlotLabel ?? `Bagan Slot #${bannerResult.poolPosition}`}`
+                    : `Masuk ke Pool ${bannerResult.pool} — Posisi ${bannerResult.poolPosition} (${bannerResult.pool}${bannerResult.poolPosition})`}
                 </div>
               </div>
             )
@@ -631,7 +771,12 @@ export const RouletteDrawView: React.FC<RouletteDrawViewProps> = ({
             <div className="w-full flex flex-wrap gap-3 justify-center">
               <button
                 type="button"
-                disabled={isSpinning || autoSpinning || undrawnTeams.length === 0}
+                disabled={
+                  isSpinning ||
+                  autoSpinning ||
+                  undrawnTeams.length === 0 ||
+                  (isKnockoutMode && (koPlan?.expectedCount ?? 0) < 2)
+                }
                 onClick={handleSpinOnce}
                 className="min-h-[48px] flex-1 min-w-[140px] px-5 py-3 rounded-xl bg-[#E0A92E] hover:bg-[#F3C44E] text-[#042836] font-bold text-base inline-flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
               >
@@ -641,6 +786,10 @@ export const RouletteDrawView: React.FC<RouletteDrawViewProps> = ({
                     ? 'Hampir Berhenti...'
                     : isSpinning
                     ? 'Berputar...'
+                    : isKnockoutMode
+                    ? activeKoTurn
+                      ? `Putar (M${activeKoTurn.matchNumber}-${activeKoTurn.side})`
+                      : 'Putar'
                     : activeTargetTurn
                     ? `Putar (${activeTargetTurn.slotCode})`
                     : 'Putar'}
@@ -650,7 +799,11 @@ export const RouletteDrawView: React.FC<RouletteDrawViewProps> = ({
               {!autoSpinning ? (
                 <button
                   type="button"
-                  disabled={isSpinning || undrawnTeams.length === 0}
+                  disabled={
+                    isSpinning ||
+                    undrawnTeams.length === 0 ||
+                    (isKnockoutMode && (koPlan?.expectedCount ?? 0) < 2)
+                  }
                   onClick={handleAutoSpinAll}
                   className="min-h-[48px] px-4 py-3 rounded-xl bg-[#042430] border border-[#6FF3F0]/40 text-[#6FF3F0] font-semibold text-sm inline-flex items-center gap-2 disabled:opacity-50 cursor-pointer"
                 >
@@ -687,80 +840,255 @@ export const RouletteDrawView: React.FC<RouletteDrawViewProps> = ({
           )}
         </div>
 
-        {/* Pool Assignment & Queue Column */}
+        {/* Pool Assignment (Group/Group+KO) OR Initial Bracket (Knockout) & Queue Column */}
         <div className="lg:col-span-6 space-y-5">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            {poolLetters.map((letter) => {
-              const assigned = categoryTeams
-                .filter((t) => t.pool === letter)
-                .sort((a, b) => (a.poolPosition ?? 99) - (b.poolPosition ?? 99));
-              const isTargetPool = activeTargetTurn?.pool === letter;
-              return (
-                <div
-                  key={letter}
-                  className={`poster-card rounded-2xl p-4 space-y-3 transition-all ${
-                    isTargetPool
-                      ? 'border-[#6FF3F0]/70 ring-1 ring-[#6FF3F0]/35'
-                      : ''
-                  }`}
-                >
-                  <div className="flex items-center justify-between border-b border-white/10 pb-2 gap-2">
-                    <div className="flex items-center gap-2">
-                      <h3 className="font-display text-xl font-bold uppercase text-[#E0A92E]">
-                        Pool {letter}
-                      </h3>
-                      {isTargetPool && activeTargetTurn && (
-                        <span className="rounded-md bg-[#6FF3F0]/15 border border-[#6FF3F0]/45 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[#6FF3F0]">
-                          {isSpinning
-                            ? `Diundi: ${activeTargetTurn.slotCode}`
-                            : `Giliran: ${activeTargetTurn.slotCode}`}
-                        </span>
-                      )}
-                    </div>
-                    <span className="text-xs text-cyan-100/70 shrink-0">{assigned.length} tim</span>
-                  </div>
-                  {assigned.length === 0 ? (
-                    <p className="text-xs text-cyan-100/50 py-2">Menunggu hasil undian...</p>
-                  ) : (
-                    <ol className="space-y-2">
-                      {assigned.map((t, idx) => {
-                        const justLanded =
-                          !isSpinning && isRevealed && bannerResult?.selectedTeamId === t.id;
-                        return (
-                          <li
-                            key={t.id}
-                            className={`rounded-xl px-3 py-2 flex items-center justify-between gap-2 text-sm border transition-colors ${
-                              justLanded
-                                ? 'bg-[#074458] border-[#E0A92E]/70'
-                                : 'bg-[#042430]/80 border-transparent'
-                            }`}
-                          >
-                            <div className="min-w-0">
-                              <div className="font-semibold text-white truncate">
-                                <span className="text-[#6FF3F0] mr-2 tabular-score">
-                                  {letter}
-                                  {t.poolPosition ?? idx + 1}
-                                </span>
-                                {t.name}
-                              </div>
-                              <div className="text-[11px] text-cyan-100/65 truncate">
-                                {t.player1} / {t.player2}
-                              </div>
-                            </div>
-                            {t.seed && (
-                              <span className="text-xs font-bold text-[#E0A92E] shrink-0">
-                                Seed {t.seed}
-                              </span>
-                            )}
-                          </li>
-                        );
-                      })}
-                    </ol>
-                  )}
+          {isKnockoutMode ? (
+            <div data-testid="roulette-ko-initial-section" className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-3 px-1">
+                <div>
+                  <h3 className="font-display text-xl font-bold uppercase text-[#E0A92E]">
+                    Bagan Awal — {koPlan?.roundLabel ?? 'Knockout'}
+                  </h3>
+                  <span className="text-xs text-cyan-100/70">
+                    {koPlan?.matchCount ?? 0} Pertandingan · {koPlan?.expectedCount ?? 0} Tim
+                  </span>
                 </div>
-              );
-            })}
-          </div>
+
+                {/* View mode switcher: Bagan (default) vs List */}
+                <div
+                  role="group"
+                  aria-label="Mode tampilan bagan undian"
+                  className="inline-flex items-center gap-1 rounded-xl bg-[#042430] border border-white/15 p-1"
+                >
+                  <button
+                    type="button"
+                    aria-pressed={koViewMode === 'tree'}
+                    onClick={() => setKoViewMode('tree')}
+                    className={`min-h-[38px] px-3 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                      koViewMode === 'tree'
+                        ? 'bg-[#E0A92E] text-[#042836]'
+                        : 'text-cyan-100/80 hover:text-white'
+                    }`}
+                  >
+                    <GitBranch className="w-3.5 h-3.5" />
+                    <span>Bagan</span>
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={koViewMode === 'list'}
+                    onClick={() => setKoViewMode('list')}
+                    className={`min-h-[38px] px-3 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                      koViewMode === 'list'
+                        ? 'bg-[#E0A92E] text-[#042836]'
+                        : 'text-cyan-100/80 hover:text-white'
+                    }`}
+                  >
+                    <List className="w-3.5 h-3.5" />
+                    <span>List</span>
+                  </button>
+                </div>
+              </div>
+
+              {!koPlan || koPlan.matches.length === 0 || !category ? (
+                <div className="poster-card rounded-2xl p-5 text-sm text-cyan-100/70">
+                  Tambahkan minimal 2 peserta di kategori ini untuk membentuk slot bagan awal.
+                </div>
+              ) : koViewMode === 'tree' ? (
+                <TournamentBracketTree
+                  rounds={koTreeData.mainBracketRounds}
+                  thirdPlaceMatch={koTreeData.thirdPlaceMatch}
+                  teamMap={categoryTeamMap}
+                  category={category}
+                  compact
+                  activeDrawSlot={activeTreeDrawSlot}
+                  highlightedTeamId={highlightedKoTeamId}
+                />
+              ) : (
+                <div
+                  data-testid="roulette-ko-initial-grid"
+                  className="grid grid-cols-1 sm:grid-cols-2 gap-4"
+                >
+                  {koPlan.matches.map((m) => {
+                    const isTargetMatch = activeKoTurn?.matchNumber === m.matchNumber;
+                    const renderSlot = (slot: KnockoutSlotInfo) => {
+                      const isActiveSlot =
+                        isTargetMatch && activeKoTurn?.side === slot.side && !slot.team && !slot.isBye;
+                      const justLanded =
+                        !isSpinning &&
+                        isRevealed &&
+                        slot.team &&
+                        bannerResult?.selectedTeamId === slot.team.id;
+
+                      return (
+                        <div
+                          key={`${m.matchNumber}_${slot.side}`}
+                          className={`rounded-xl px-3 py-2 flex items-center justify-between gap-2 text-sm border transition-colors ${
+                            justLanded
+                              ? 'bg-[#074458] border-[#E0A92E]/80'
+                              : isActiveSlot
+                              ? 'bg-[#053A4C] border-[#6FF3F0]/65'
+                              : slot.isBye
+                              ? 'bg-[#042430]/45 border-white/5 opacity-75'
+                              : 'bg-[#042430]/85 border-white/10'
+                          }`}
+                        >
+                          <div className="min-w-0 flex-1">
+                            {slot.isBye ? (
+                              <div className="flex items-center gap-2 text-xs text-cyan-100/60 italic">
+                                <span className="text-cyan-100/45 font-mono">Sisi {slot.side}</span>
+                                <span>BYE (Lolos Otomatis)</span>
+                              </div>
+                            ) : slot.team ? (
+                              <>
+                                <div className="font-semibold text-white truncate">
+                                  <span className="text-[#6FF3F0] mr-2 tabular-score">
+                                    {slot.slotCode}
+                                  </span>
+                                  {slot.team.name}
+                                </div>
+                                <div className="text-[11px] text-cyan-100/65 truncate">
+                                  {slot.team.player1} / {slot.team.player2}
+                                </div>
+                              </>
+                            ) : (
+                              <div className="flex items-center gap-2 text-xs">
+                                <span
+                                  className={`font-bold tabular-score ${
+                                    isActiveSlot ? 'text-[#6FF3F0]' : 'text-cyan-100/45'
+                                  }`}
+                                >
+                                  {slot.slotCode}
+                                </span>
+                                <span
+                                  className={
+                                    isActiveSlot ? 'text-[#6FF3F0] font-semibold' : 'text-cyan-100/50'
+                                  }
+                                >
+                                  {isActiveSlot
+                                    ? isSpinning
+                                      ? 'Sedang diundi...'
+                                      : `Giliran berikutnya (Sisi ${slot.side})`
+                                    : `Menunggu undian (Sisi ${slot.side})`}
+                                </span>
+                              </div>
+                            )}
+                          </div>
+                          {slot.team?.seed && (
+                            <span className="text-xs font-bold text-[#E0A92E] shrink-0">
+                              Seed {slot.team.seed}
+                            </span>
+                          )}
+                        </div>
+                      );
+                    };
+
+                    return (
+                      <div
+                        key={m.matchNumber}
+                        className={`poster-card rounded-2xl p-4 space-y-2.5 transition-all ${
+                          isTargetMatch ? 'border-[#6FF3F0]/70 ring-1 ring-[#6FF3F0]/35' : ''
+                        }`}
+                      >
+                        <div className="flex items-center justify-between border-b border-white/10 pb-2 gap-2">
+                          <span className="font-display text-lg font-bold uppercase text-[#E0A92E]">
+                            {m.label}
+                          </span>
+                          {isTargetMatch && activeKoTurn ? (
+                            <span className="rounded-md bg-[#6FF3F0]/15 border border-[#6FF3F0]/45 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[#6FF3F0]">
+                              {isSpinning
+                                ? `Diundi: Sisi ${activeKoTurn.side}`
+                                : `Giliran: Sisi ${activeKoTurn.side}`}
+                            </span>
+                          ) : m.isByeMatch ? (
+                            <span className="text-[10px] font-semibold uppercase tracking-wider text-cyan-100/60">
+                              Auto BYE
+                            </span>
+                          ) : null}
+                        </div>
+                        <div className="space-y-2">
+                          {renderSlot(m.slotA)}
+                          {renderSlot(m.slotB)}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              {poolLetters.map((letter) => {
+                const assigned = categoryTeams
+                  .filter((t) => t.pool === letter)
+                  .sort((a, b) => (a.poolPosition ?? 99) - (b.poolPosition ?? 99));
+                const isTargetPool = activeTargetTurn?.pool === letter;
+                return (
+                  <div
+                    key={letter}
+                    className={`poster-card rounded-2xl p-4 space-y-3 transition-all ${
+                      isTargetPool
+                        ? 'border-[#6FF3F0]/70 ring-1 ring-[#6FF3F0]/35'
+                        : ''
+                    }`}
+                  >
+                    <div className="flex items-center justify-between border-b border-white/10 pb-2 gap-2">
+                      <div className="flex items-center gap-2">
+                        <h3 className="font-display text-xl font-bold uppercase text-[#E0A92E]">
+                          Pool {letter}
+                        </h3>
+                        {isTargetPool && activeTargetTurn && (
+                          <span className="rounded-md bg-[#6FF3F0]/15 border border-[#6FF3F0]/45 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[#6FF3F0]">
+                            {isSpinning
+                              ? `Diundi: ${activeTargetTurn.slotCode}`
+                              : `Giliran: ${activeTargetTurn.slotCode}`}
+                          </span>
+                        )}
+                      </div>
+                      <span className="text-xs text-cyan-100/70 shrink-0">{assigned.length} tim</span>
+                    </div>
+                    {assigned.length === 0 ? (
+                      <p className="text-xs text-cyan-100/50 py-2">Menunggu hasil undian...</p>
+                    ) : (
+                      <ol className="space-y-2">
+                        {assigned.map((t, idx) => {
+                          const justLanded =
+                            !isSpinning && isRevealed && bannerResult?.selectedTeamId === t.id;
+                          return (
+                            <li
+                              key={t.id}
+                              className={`rounded-xl px-3 py-2 flex items-center justify-between gap-2 text-sm border transition-colors ${
+                                justLanded
+                                  ? 'bg-[#074458] border-[#E0A92E]/70'
+                                  : 'bg-[#042430]/80 border-transparent'
+                              }`}
+                            >
+                              <div className="min-w-0">
+                                <div className="font-semibold text-white truncate">
+                                  <span className="text-[#6FF3F0] mr-2 tabular-score">
+                                    {letter}
+                                    {t.poolPosition ?? idx + 1}
+                                  </span>
+                                  {t.name}
+                                </div>
+                                <div className="text-[11px] text-cyan-100/65 truncate">
+                                  {t.player1} / {t.player2}
+                                </div>
+                              </div>
+                              {t.seed && (
+                                <span className="text-xs font-bold text-[#E0A92E] shrink-0">
+                                  Seed {t.seed}
+                                </span>
+                              )}
+                            </li>
+                          );
+                        })}
+                      </ol>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
 
           <div className="poster-card rounded-2xl p-4 space-y-2">
             <div className="flex items-center justify-between">
@@ -772,7 +1100,11 @@ export const RouletteDrawView: React.FC<RouletteDrawViewProps> = ({
               </span>
             </div>
             {undrawnTeams.length === 0 ? (
-              <p className="text-xs text-cyan-100/65">Semua peserta telah masuk pool.</p>
+              <p className="text-xs text-cyan-100/65">
+                {isKnockoutMode
+                  ? 'Semua peserta telah masuk ke bagan awal.'
+                  : 'Semua peserta telah masuk pool.'}
+              </p>
             ) : (
               <div className="flex flex-wrap gap-2">
                 {undrawnTeams.map((t) => (

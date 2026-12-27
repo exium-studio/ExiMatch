@@ -174,6 +174,7 @@ export interface DrawSpinPayload {
   displayLabel: string;
   pool: string;
   poolPosition: number;
+  bracketSlotLabel?: string;
   wheelEntries: Array<{ id: string; label: string }>;
   winningIndex: number;
   createdAt: string;

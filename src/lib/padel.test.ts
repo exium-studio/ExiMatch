@@ -16,6 +16,7 @@ import {
   buildCrossPoolQualifiers,
   generateKnockoutBracket,
   generateRoundRobinMatches,
+  groupKnockoutMatches,
 } from './bracket';
 import type { Category, Match, ScoringRules, Team } from './types';
 
@@ -457,8 +458,11 @@ test('Scoring rules resolution: stage overrides, final best-of-3 to 6, and per-m
 });
 
 import {
+  buildKnockoutEntriesFromDraw,
+  buildKnockoutInitialPlan,
   computeSuspenseProgress,
   filterAuditLogsDuringSpin,
+  getExpectedKnockoutTeamCount,
   getNextPoolSlot,
   maskActiveSpinTeams,
 } from './roulette';
@@ -481,6 +485,94 @@ test('Roulette: getNextPoolSlot cycles round-robin A1, B1, C1, A2, B2...', () =>
     getNextPoolSlot(letters, [{ pool: 'A' }, { pool: 'B' }, { pool: 'C' }]),
     { pool: 'A', position: 2, slotCode: 'A2' }
   );
+});
+
+test('Roulette: knockout initial bracket plan assigns seeded slots, BYEs, and updates live bracket', () => {
+  // 6 teams -> bracketSize 8 (Perempat Final 1..4), ranks 7 & 8 are BYE against rank 2 & rank 1
+  const koTeams: Team[] = [
+    { ...makeTeam('k1', 'Alpha', 'KO'), pool: 'KO', poolPosition: 1 },
+    { ...makeTeam('k2', 'Bravo', 'KO'), pool: null, poolPosition: null },
+    { ...makeTeam('k3', 'Charlie', 'KO'), pool: null, poolPosition: null },
+    { ...makeTeam('k4', 'Delta', 'KO'), pool: null, poolPosition: null },
+    { ...makeTeam('k5', 'Echo', 'KO'), pool: null, poolPosition: null },
+    { ...makeTeam('k6', 'Foxtrot', 'KO'), pool: null, poolPosition: null },
+  ];
+
+  assert.equal(getExpectedKnockoutTeamCount(koTeams, 'pair'), 6);
+  const plan = buildKnockoutInitialPlan(koTeams, 'pair');
+  assert.equal(plan.bracketSize, 8);
+  assert.equal(plan.roundLabel, 'Perempat Final');
+  assert.equal(plan.matchCount, 4);
+  // buildSeededSlotOrder(8) -> [1, 8, 4, 5, 2, 7, 3, 6]
+  // Match 1 has rank 1 (Alpha) vs rank 8 (BYE)
+  assert.equal(plan.matches[0].slotA.team?.id, 'k1');
+  assert.equal(plan.matches[0].slotB.isBye, true);
+  // Match 3 has rank 2 (undrawn) vs rank 7 (BYE)
+  assert.equal(plan.matches[2].slotA.rank, 2);
+  assert.equal(plan.matches[2].slotB.isBye, true);
+  // Next slot to spin is rank 2 (Perempat Final 3 · Sisi A vs BYE)
+  assert.equal(plan.nextTurn?.rank, 2);
+  assert.equal(plan.nextTurn?.matchNumber, 3);
+  assert.equal(plan.nextTurn?.side, 'A');
+  assert.match(plan.nextTurn?.opponentLabel ?? '', /BYE/);
+
+  // Partially drawn bracket keeps undrawn slots as "Menunggu Undian" and BYE-advances drawn k1 only
+  const entries = buildKnockoutEntriesFromDraw(koTeams, 'pair');
+  assert.equal(entries.length, 6);
+  const koMatches = generateKnockoutBracket({ categoryId: 'c1', entries, hasThirdPlaceMatch: true });
+  const pf1 = koMatches.find((m) => m.roundNumber === 1 && m.bracketPosition === 1)!;
+  const pf3 = koMatches.find((m) => m.roundNumber === 1 && m.bracketPosition === 3)!;
+  assert.equal(pf1.isBye, true);
+  assert.equal(pf1.status, 'finished');
+  assert.equal(pf1.winnerId, 'k1');
+  // PF3 has undrawn rank 2 vs BYE -> stays scheduled until rank 2 is spun
+  assert.equal(pf3.isBye, true);
+  assert.equal(pf3.status, 'scheduled');
+  assert.equal(pf3.winnerId, null);
+
+  const grouped = groupKnockoutMatches(koMatches);
+  assert.deepEqual(
+    grouped.mainBracketRounds.map((r) => ({ roundNumber: r.roundNumber, label: r.label, count: r.matches.length })),
+    [
+      { roundNumber: 1, label: 'Perempat Final', count: 4 },
+      { roundNumber: 2, label: 'Semifinal', count: 2 },
+      { roundNumber: 3, label: 'Final', count: 1 },
+    ]
+  );
+  assert.equal(grouped.thirdPlaceMatch?.roundLabel, 'Perebutan Juara 3');
+
+  // Spin masking hides k1 when unrevealed
+  const koDraw: DrawSpinPayload = {
+    id: 'd_ko',
+    categoryId: 'c1',
+    drawMode: 'pair',
+    selectedTeamId: 'k1',
+    displayLabel: 'Alpha',
+    pool: 'KO',
+    poolPosition: 1,
+    bracketSlotLabel: 'Perempat Final 1 · Sisi A (#1)',
+    wheelEntries: [{ id: 'k1', label: 'Alpha' }],
+    winningIndex: 0,
+    createdAt: '2027-01-02T00:00:00.000Z',
+  };
+  const maskedPlan = buildKnockoutInitialPlan(maskActiveSpinTeams(koTeams, koDraw, false), 'pair');
+  assert.equal(maskedPlan.matches[0].slotA.team, null);
+  assert.equal(maskedPlan.nextTurn?.rank, 1);
+
+  const koLogs: AuditLog[] = [
+    {
+      id: 'lko',
+      action: 'ROULETTE_DRAW',
+      actorEmail: 'admin@exium.id',
+      actorRole: 'admin',
+      categoryId: 'c1',
+      reason: 'Undian',
+      details: 'Alpha → Perempat Final 1 · Sisi A (#1)',
+      createdAt: '2027-01-02T00:00:00.000Z',
+    },
+  ];
+  assert.equal(filterAuditLogsDuringSpin(koLogs, koDraw, false).length, 0);
+  assert.equal(filterAuditLogsDuringSpin(koLogs, koDraw, true).length, 1);
 });
 
 test('Roulette: computeSuspenseProgress slows down toward end and masks unrevealed draw', () => {

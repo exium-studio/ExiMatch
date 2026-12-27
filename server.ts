@@ -20,6 +20,11 @@ import {
   generateKnockoutBracket,
   generateRoundRobinMatches,
 } from './src/lib/bracket';
+import {
+  buildKnockoutEntriesFromDraw,
+  buildKnockoutInitialPlan,
+  getExpectedKnockoutTeamCount,
+} from './src/lib/roulette';
 import { compareCrossPoolStandings, computePoolStandings } from './src/lib/standings';
 import type {
   Category,
@@ -673,28 +678,53 @@ async function startServer() {
     res.json({ ok: true });
   });
 
-  // ---- Roulette Pool Drawing (crypto.randomInt on server!) ----
+  // ---- Roulette Pool / Initial Knockout Bracket Drawing (crypto.randomInt on server!) ----
   app.post('/api/categories/:id/draw/spin', requireRole('admin'), async (req: AuthedRequest, res) => {
     const cat = await repo.getCategoryById(req.params.id);
     if (!cat) return res.status(404).json({ error: 'Kategori tidak ditemukan.' });
 
+    const tournament = await repo.getTournament();
     const allTeams = await repo.getTeams(cat.id);
-    const poolNames = getPoolNames(cat.format === 'knockout' ? 1 : cat.poolCount);
+    const isKnockoutDraw = cat.format === 'knockout';
     const drawnTeams = allTeams.filter((t) => t.pool !== null);
     const undrawnTeams = allTeams.filter((t) => t.pool === null);
 
     if (undrawnTeams.length === 0) {
-      return res.status(400).json({ error: 'Semua peserta sudah masuk ke pool.' });
+      return res.status(400).json({
+        error: isKnockoutDraw
+          ? 'Semua peserta sudah masuk ke bagan awal.'
+          : 'Semua peserta sudah masuk ke pool.',
+      });
     }
 
-    // Determine next round-robin pool slot (A1, B1, C1, then A2, B2, C2...)
-    const slotCounts = poolNames.map((p) => ({
-      pool: p,
-      count: drawnTeams.filter((t) => t.pool === p).length,
-    }));
-    slotCounts.sort((a, b) => a.count - b.count || a.pool.localeCompare(b.pool));
-    const targetPool = slotCounts[0].pool;
-    const targetPos = slotCounts[0].count + 1;
+    if (isKnockoutDraw && getExpectedKnockoutTeamCount(allTeams, cat.drawMode) < 2) {
+      return res.status(400).json({
+        error: 'Minimal 2 peserta diperlukan untuk undian bagan knockout.',
+      });
+    }
+
+    let targetPool: string;
+    let targetPos: number;
+    let bracketSlotLabel: string | undefined;
+
+    if (isKnockoutDraw) {
+      const koPlan = buildKnockoutInitialPlan(allTeams, cat.drawMode);
+      targetPool = 'KO';
+      targetPos = koPlan.nextTurn ? koPlan.nextTurn.rank : drawnTeams.length + 1;
+      bracketSlotLabel = koPlan.nextTurn
+        ? `${koPlan.nextTurn.label} (${koPlan.nextTurn.slotCode})`
+        : `Slot #${targetPos}`;
+    } else {
+      // Determine next round-robin pool slot (A1, B1, C1, then A2, B2, C2...)
+      const poolNames = getPoolNames(cat.poolCount);
+      const slotCounts = poolNames.map((p) => ({
+        pool: p,
+        count: drawnTeams.filter((t) => t.pool === p).length,
+      }));
+      slotCounts.sort((a, b) => a.count - b.count || a.pool.localeCompare(b.pool));
+      targetPool = slotCounts[0].pool;
+      targetPos = slotCounts[0].count + 1;
+    }
 
     let drawPayload: DrawSpinPayload;
 
@@ -727,12 +757,13 @@ async function startServer() {
         displayLabel: paired.name,
         pool: targetPool,
         poolPosition: targetPos,
+        ...(bracketSlotLabel ? { bracketSlotLabel } : {}),
         wheelEntries,
         winningIndex: idx1,
         createdAt: new Date().toISOString(),
       };
     } else {
-      // Pair draw: seeds distributed first into different pools!
+      // Pair draw: seeds distributed first into different pools / top bracket slots!
       const seededUndrawn = undrawnTeams
         .filter((t) => t.seed !== null)
         .sort((a, b) => (a.seed ?? 999) - (b.seed ?? 999));
@@ -759,10 +790,32 @@ async function startServer() {
         displayLabel: updatedTeam.name,
         pool: targetPool,
         poolPosition: targetPos,
+        ...(bracketSlotLabel ? { bracketSlotLabel } : {}),
         wheelEntries,
         winningIndex,
         createdAt: new Date().toISOString(),
       };
+    }
+
+    // Keep knockout initial bracket synced immediately with roulette draw slots
+    if (isKnockoutDraw) {
+      const existingMatches = await repo.getMatches(cat.id);
+      const hasPlayedKnockout = existingMatches.some(
+        (m) => m.stage === 'knockout' && !m.isBye && m.status !== 'scheduled'
+      );
+      if (!hasPlayedKnockout) {
+        const updatedTeams = await repo.getTeams(cat.id);
+        const entries = buildKnockoutEntriesFromDraw(updatedTeams, cat.drawMode);
+        if (entries.length >= 2) {
+          const koMatches = generateKnockoutBracket({
+            categoryId: cat.id,
+            entries,
+            hasThirdPlaceMatch: cat.hasThirdPlaceMatch,
+            courtCount: tournament.courtCount,
+          });
+          await repo.replaceMatchesForCategory(cat.id, koMatches, 'knockout');
+        }
+      }
     }
 
     await repo.setLastDraw(drawPayload);
@@ -772,8 +825,12 @@ async function startServer() {
       actorEmail: req.user!.email,
       actorRole: req.user!.role,
       categoryId: cat.id,
-      reason: req.body?.reason ?? 'Undian pool resmi',
-      details: `${drawPayload.displayLabel} → Pool ${drawPayload.pool}${drawPayload.poolPosition}`,
+      reason:
+        req.body?.reason ??
+        (isKnockoutDraw ? 'Undian bagan awal resmi' : 'Undian pool resmi'),
+      details: bracketSlotLabel
+        ? `${drawPayload.displayLabel} → ${bracketSlotLabel}`
+        : `${drawPayload.displayLabel} → Pool ${drawPayload.pool}${drawPayload.poolPosition}`,
       createdAt: new Date().toISOString(),
     });
 
@@ -852,7 +909,10 @@ async function startServer() {
       if (teams.length < 2) {
         return res.status(400).json({ error: 'Minimal 2 peserta diperlukan untuk bagan knockout.' });
       }
-      entries = teams.map((t) => ({ teamId: t.id, label: t.name, seed: t.seed }));
+      const hasDrawnOrder = teams.some((t) => t.pool === 'KO' && t.poolPosition !== null);
+      entries = hasDrawnOrder
+        ? buildKnockoutEntriesFromDraw(teams, cat.drawMode)
+        : teams.map((t) => ({ teamId: t.id, label: t.name, seed: t.seed }));
     } else {
       // Group + Knockout: collect top N per pool + optional best 3rd place
       const allMatches = await repo.getMatches(cat.id);
