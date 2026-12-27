@@ -456,3 +456,85 @@ test('Scoring rules resolution: stage overrides, final best-of-3 to 6, and per-m
   );
 });
 
+import {
+  computeSuspenseProgress,
+  filterAuditLogsDuringSpin,
+  getNextPoolSlot,
+  maskActiveSpinTeams,
+} from './roulette';
+import type { AuditLog, DrawSpinPayload } from './types';
+
+test('Roulette: getNextPoolSlot cycles round-robin A1, B1, C1, A2, B2...', () => {
+  const letters = ['A', 'B', 'C'];
+  assert.deepEqual(getNextPoolSlot(letters, []), { pool: 'A', position: 1, slotCode: 'A1' });
+  assert.deepEqual(getNextPoolSlot(letters, [{ pool: 'A' }]), {
+    pool: 'B',
+    position: 1,
+    slotCode: 'B1',
+  });
+  assert.deepEqual(getNextPoolSlot(letters, [{ pool: 'A' }, { pool: 'B' }]), {
+    pool: 'C',
+    position: 1,
+    slotCode: 'C1',
+  });
+  assert.deepEqual(
+    getNextPoolSlot(letters, [{ pool: 'A' }, { pool: 'B' }, { pool: 'C' }]),
+    { pool: 'A', position: 2, slotCode: 'A2' }
+  );
+});
+
+test('Roulette: computeSuspenseProgress slows down toward end and masks unrevealed draw', () => {
+  assert.equal(computeSuspenseProgress(0), 0);
+  assert.equal(computeSuspenseProgress(1), 1);
+
+  const p25 = computeSuspenseProgress(0.25);
+  const p50 = computeSuspenseProgress(0.5);
+  const p75 = computeSuspenseProgress(0.75);
+  assert.ok(p25 > 0.6 && p50 > p25 && p75 > p50);
+  // Final quarter covers much less angular distance than first quarter (strong slowdown)
+  assert.ok(1 - p75 < 0.02);
+
+  const sampleDraw: DrawSpinPayload = {
+    id: 'd1',
+    categoryId: 'c1',
+    drawMode: 'pair',
+    selectedTeamId: 't1',
+    displayLabel: 'Alpha Pair',
+    pool: 'A',
+    poolPosition: 1,
+    wheelEntries: [{ id: 't1', label: 'Alpha Pair' }],
+    winningIndex: 0,
+    createdAt: '2027-01-02T00:00:00.000Z',
+  };
+  const teams: Team[] = [
+    { ...makeTeam('t1', 'Alpha Pair', 'A'), pool: 'A', poolPosition: 1 },
+    { ...makeTeam('t2', 'Bravo Pair', 'A'), pool: null, poolPosition: null },
+  ];
+
+  // Unrevealed: t1 stays unplaced so pools & queue do not spoil result
+  const masked = maskActiveSpinTeams(teams, sampleDraw, false);
+  assert.equal(masked[0].pool, null);
+  assert.equal(masked[0].poolPosition, null);
+
+  // Revealed: t1 shows in Pool A1
+  const revealed = maskActiveSpinTeams(teams, sampleDraw, true);
+  assert.equal(revealed[0].pool, 'A');
+  assert.equal(revealed[0].poolPosition, 1);
+
+  const logs: AuditLog[] = [
+    {
+      id: 'l1',
+      action: 'ROULETTE_DRAW',
+      actorEmail: 'admin@exium.id',
+      actorRole: 'admin',
+      categoryId: 'c1',
+      reason: 'Undian',
+      details: 'Alpha Pair → Pool A1',
+      createdAt: '2027-01-02T00:00:00.000Z',
+    },
+  ];
+  assert.equal(filterAuditLogsDuringSpin(logs, sampleDraw, false).length, 0);
+  assert.equal(filterAuditLogsDuringSpin(logs, sampleDraw, true).length, 1);
+});
+
+

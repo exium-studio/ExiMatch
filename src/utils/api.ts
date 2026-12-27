@@ -41,21 +41,22 @@ function getAudioCtx(): AudioContext | null {
   return audioCtx;
 }
 
-export function playTickSound(): void {
+export function playTickSound(pitchMultiplier = 1): void {
   try {
     const ctx = getAudioCtx();
     if (!ctx) return;
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.type = 'triangle';
-    osc.frequency.setValueAtTime(880, ctx.currentTime);
-    osc.frequency.exponentialRampToValueAtTime(320, ctx.currentTime + 0.03);
-    gain.gain.setValueAtTime(0.08, ctx.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.035);
+    const startFreq = Math.max(420, Math.min(1150, 820 * pitchMultiplier));
+    osc.frequency.setValueAtTime(startFreq, ctx.currentTime);
+    osc.frequency.exponentialRampToValueAtTime(280, ctx.currentTime + 0.032);
+    gain.gain.setValueAtTime(0.085, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.038);
     osc.connect(gain);
     gain.connect(ctx.destination);
     osc.start();
-    osc.stop(ctx.currentTime + 0.04);
+    osc.stop(ctx.currentTime + 0.042);
   } catch {
     // Ignore audio errors when blocked by browser autoplay policy
   }

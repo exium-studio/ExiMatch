@@ -1,6 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import confetti from 'canvas-confetti';
-import { Maximize2, Minimize2, Play, RotateCcw, Sparkles, Zap } from 'lucide-react';
+import { Maximize2, Minimize2, Play, RotateCcw, Sparkles, Target, Zap } from 'lucide-react';
+import {
+  computeSuspenseProgress,
+  filterAuditLogsDuringSpin,
+  getNextPoolSlot,
+  maskActiveSpinTeams,
+} from '../lib/roulette';
 import type { AuditLog, Category, DrawSpinPayload, Team } from '../lib/types';
 import { apiRequest, playTickSound, playWinChime } from '../utils/api';
 
@@ -22,6 +28,9 @@ const SLICE_COLORS = [
   '#094B5E',
 ];
 
+const SPIN_DURATION_MS = 5600;
+const EXTRA_TURNS = Math.PI * 2 * 7;
+
 export const RouletteDrawView: React.FC<RouletteDrawViewProps> = ({
   categories,
   teams,
@@ -31,7 +40,8 @@ export const RouletteDrawView: React.FC<RouletteDrawViewProps> = ({
   onStateRefresh,
 }) => {
   const [selectedCatId, setSelectedCatId] = useState<string>(categories[0]?.id ?? '');
-  const [isSpinning, setIsSpinning] = useState(false);
+  const [spinPhase, setSpinPhase] = useState<'idle' | 'fast' | 'slowdown'>('idle');
+  const [isRevealed, setIsRevealed] = useState(false);
   const [autoSpinning, setAutoSpinning] = useState(false);
   const [projectorMode, setProjectorMode] = useState(false);
   const [resetReason, setResetReason] = useState('');
@@ -40,16 +50,71 @@ export const RouletteDrawView: React.FC<RouletteDrawViewProps> = ({
   const [error, setError] = useState<string | null>(null);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const pointerRef = useRef<HTMLDivElement | null>(null);
   const angleRef = useRef<number>(0);
   const animRef = useRef<number | null>(null);
-  const lastProcessedDrawIdRef = useRef<string | null>(null);
+  const lastProcessedDrawIdRef = useRef<string | null>(lastDraw?.id ?? null);
   const autoSpinStopRef = useRef<boolean>(false);
+  const isRequestingRef = useRef<boolean>(false);
+  const latestPropsRef = useRef<{ teams: Team[]; auditLogs: AuditLog[] }>({
+    teams,
+    auditLogs,
+  });
+  latestPropsRef.current = { teams, auditLogs };
+  const idleSnapshotRef = useRef<{ teams: Team[]; auditLogs: AuditLog[] }>({
+    teams,
+    auditLogs,
+  });
+  const spinDoneResolveRef = useRef<(() => void) | null>(null);
+  const activeSpinPromiseRef = useRef<Promise<void> | null>(null);
 
+  const isSpinning = spinPhase !== 'idle';
   const category = categories.find((c) => c.id === selectedCatId) ?? categories[0];
 
+  // Freeze Pool & Audit Log views while an active spin is requesting or animating
+  const hasPendingUnprocessedDraw = Boolean(
+    lastDraw &&
+      lastDraw.categoryId === category?.id &&
+      lastDraw.id !== lastProcessedDrawIdRef.current
+  );
+  const hideInFlightResult = isSpinning || isRequestingRef.current || hasPendingUnprocessedDraw;
+
+  useEffect(() => {
+    if (!hideInFlightResult) {
+      idleSnapshotRef.current = { teams, auditLogs };
+    }
+  }, [hideInFlightResult, teams, auditLogs]);
+
+  const rawDisplayTeams = hideInFlightResult ? idleSnapshotRef.current.teams : teams;
+  const displayTeams = useMemo(
+    () =>
+      maskActiveSpinTeams(
+        rawDisplayTeams,
+        bannerResult ?? lastDraw ?? null,
+        !hideInFlightResult && isRevealed
+      ),
+    [rawDisplayTeams, bannerResult, lastDraw, hideInFlightResult, isRevealed]
+  );
+
+  const rawDisplayLogs = hideInFlightResult ? idleSnapshotRef.current.auditLogs : auditLogs;
+  const displayAuditLogs = useMemo(
+    () =>
+      filterAuditLogsDuringSpin(
+        rawDisplayLogs,
+        bannerResult ?? lastDraw ?? null,
+        !hideInFlightResult && isRevealed
+      ),
+    [rawDisplayLogs, bannerResult, lastDraw, hideInFlightResult, isRevealed]
+  );
+
   const categoryTeams = useMemo(
-    () => (category ? teams.filter((t) => t.categoryId === category.id) : []),
-    [category, teams]
+    () => (category ? displayTeams.filter((t) => t.categoryId === category.id) : []),
+    [category, displayTeams]
+  );
+
+  const drawnTeams = useMemo(
+    () => categoryTeams.filter((t) => t.pool !== null),
+    [categoryTeams]
   );
 
   const undrawnTeams = useMemo(
@@ -76,6 +141,32 @@ export const RouletteDrawView: React.FC<RouletteDrawViewProps> = ({
     const count = category.format === 'knockout' ? 1 : Math.max(1, category.poolCount);
     return Array.from({ length: count }, (_, i) => String.fromCharCode(65 + i));
   }, [category]);
+
+  const upcomingPoolSlot = useMemo(
+    () => (undrawnTeams.length > 0 ? getNextPoolSlot(poolLetters, drawnTeams) : null),
+    [undrawnTeams.length, poolLetters, drawnTeams]
+  );
+
+  const activeTargetTurn =
+    isSpinning && bannerResult && bannerResult.categoryId === category?.id
+      ? {
+          pool: bannerResult.pool,
+          position: bannerResult.poolPosition,
+          slotCode: `${bannerResult.pool}${bannerResult.poolPosition}`,
+        }
+      : upcomingPoolSlot;
+
+  // Cleanup animation on unmount
+  useEffect(() => {
+    return () => {
+      if (animRef.current) cancelAnimationFrame(animRef.current);
+      if (spinDoneResolveRef.current) {
+        spinDoneResolveRef.current();
+        spinDoneResolveRef.current = null;
+      }
+      activeSpinPromiseRef.current = null;
+    };
+  }, []);
 
   // Draw canvas wheel whenever angle or wheelItems change
   const drawWheel = (entries: Array<{ id: string; label: string }>, currentAngle: number) => {
@@ -135,8 +226,12 @@ export const RouletteDrawView: React.FC<RouletteDrawViewProps> = ({
       ctx.textAlign = 'right';
       ctx.textBaseline = 'middle';
       ctx.fillStyle = '#FFFFFF';
-      ctx.font = entries.length > 10 ? '600 12px "Plus Jakarta Sans", sans-serif' : '600 14px "Plus Jakarta Sans", sans-serif';
-      const label = entries[i].label.length > 17 ? entries[i].label.slice(0, 16) + '…' : entries[i].label;
+      ctx.font =
+        entries.length > 10
+          ? '600 12px "Plus Jakarta Sans", sans-serif'
+          : '600 14px "Plus Jakarta Sans", sans-serif';
+      const label =
+        entries[i].label.length > 17 ? entries[i].label.slice(0, 16) + '…' : entries[i].label;
       const maxLabelWidth = Math.max(40, radius - 58);
       ctx.fillText(label, radius - 16, 0, maxLabelWidth);
       ctx.restore();
@@ -173,70 +268,105 @@ export const RouletteDrawView: React.FC<RouletteDrawViewProps> = ({
     animateSpinToResult(lastDraw);
   }, [lastDraw, category?.id]);
 
-  function animateSpinToResult(draw: DrawSpinPayload) {
+  function animateSpinToResult(draw: DrawSpinPayload): Promise<void> {
     if (animRef.current) cancelAnimationFrame(animRef.current);
+    if (spinDoneResolveRef.current) {
+      spinDoneResolveRef.current();
+      spinDoneResolveRef.current = null;
+    }
 
     const entries = draw.wheelEntries;
-    if (!entries || entries.length === 0) return;
+    if (!entries || entries.length === 0) return Promise.resolve();
 
-    setIsSpinning(true);
+    setIsRevealed(false);
+    setSpinPhase('fast');
     setBannerResult(draw);
 
     const sliceAngle = (Math.PI * 2) / entries.length;
-    // Pointer is at top (-Math.PI / 2). We want center of winningIndex slice to align with -Math.PI / 2:
-    // angle + (winningIndex + 0.5) * sliceAngle ≡ -Math.PI / 2 (mod 2π)
     const targetMod = -Math.PI / 2 - (draw.winningIndex + 0.5) * sliceAngle;
     const current = angleRef.current;
-    const extraTurns = Math.PI * 2 * 5;
-    // Normalize delta forward
     let delta = ((targetMod - current) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2);
-    delta += extraTurns;
+    delta += EXTRA_TURNS;
 
     const startAngle = current;
     const finalAngle = current + delta;
-    const duration = 3400;
     const startTime = performance.now();
     let lastSliceIdx = -1;
+    let enteredSlowdown = false;
+    let pegKick = 0;
 
-    const step = (now: number) => {
-      const elapsed = now - startTime;
-      const t = Math.min(1, elapsed / duration);
-      // Cubic ease-out
-      const eased = 1 - Math.pow(1 - t, 3);
-      const curAngle = startAngle + delta * eased;
-      angleRef.current = curAngle;
-      drawWheel(entries, curAngle);
+    const promise = new Promise<void>((resolve) => {
+      spinDoneResolveRef.current = resolve;
 
-      // Tick sound on each slice boundary crossing
-      const normalized = (((-Math.PI / 2 - curAngle) % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
-      const curSliceIdx = Math.floor(normalized / sliceAngle);
-      if (curSliceIdx !== lastSliceIdx) {
-        lastSliceIdx = curSliceIdx;
-        playTickSound();
-      }
+      const step = (now: number) => {
+        const elapsed = now - startTime;
+        const t = Math.min(1, elapsed / SPIN_DURATION_MS);
+        const eased = computeSuspenseProgress(t);
+        const curAngle = startAngle + delta * eased;
+        angleRef.current = curAngle;
+        drawWheel(entries, curAngle);
 
-      if (t < 1) {
-        animRef.current = requestAnimationFrame(step);
-      } else {
-        angleRef.current = finalAngle;
-        setIsSpinning(false);
-        playWinChime();
-        confetti({
-          particleCount: 70,
-          spread: 75,
-          origin: { y: 0.6 },
-          colors: ['#E0A92E', '#6FF3F0', '#FFFFFF'],
-        });
-        onStateRefresh();
-      }
-    };
+        if (!enteredSlowdown && t >= 0.56) {
+          enteredSlowdown = true;
+          setSpinPhase('slowdown');
+        }
 
-    animRef.current = requestAnimationFrame(step);
+        // Tick sound & peg deflection on each slice boundary crossing
+        const normalized = (((-Math.PI / 2 - curAngle) % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
+        const curSliceIdx = Math.floor(normalized / sliceAngle);
+        if (curSliceIdx !== lastSliceIdx) {
+          lastSliceIdx = curSliceIdx;
+          pegKick = 1;
+          playTickSound(0.88 + 0.28 * (1 - t));
+        } else {
+          pegKick *= 0.82;
+        }
+
+        if (pointerRef.current) {
+          const tiltDeg = pegKick > 0.02 ? -(pegKick * 16).toFixed(1) : '0';
+          pointerRef.current.style.transform = `translateX(-50%) rotate(${tiltDeg}deg)`;
+        }
+
+        if (t < 1) {
+          animRef.current = requestAnimationFrame(step);
+        } else {
+          if (pointerRef.current) {
+            pointerRef.current.style.transform = 'translateX(-50%) rotate(0deg)';
+          }
+          angleRef.current = finalAngle;
+          isRequestingRef.current = false;
+          setSpinPhase('idle');
+          setIsRevealed(true);
+          playWinChime();
+          confetti({
+            particleCount: 75,
+            spread: 78,
+            origin: { y: 0.6 },
+            colors: ['#E0A92E', '#6FF3F0', '#FFFFFF'],
+          });
+          onStateRefresh();
+          activeSpinPromiseRef.current = null;
+          if (spinDoneResolveRef.current) {
+            const done = spinDoneResolveRef.current;
+            spinDoneResolveRef.current = null;
+            done();
+          }
+        }
+      };
+
+      animRef.current = requestAnimationFrame(step);
+    });
+
+    activeSpinPromiseRef.current = promise;
+    return promise;
   }
 
   async function handleSpinOnce() {
     if (!category || isSpinning) return;
     setError(null);
+    idleSnapshotRef.current = latestPropsRef.current;
+    isRequestingRef.current = true;
+    setIsRevealed(false);
     try {
       const res = await apiRequest<{ draw: DrawSpinPayload }>(
         `/api/categories/${category.id}/draw/spin`,
@@ -244,16 +374,20 @@ export const RouletteDrawView: React.FC<RouletteDrawViewProps> = ({
       );
       if (res.draw.id !== lastProcessedDrawIdRef.current) {
         lastProcessedDrawIdRef.current = res.draw.id;
-        animateSpinToResult(res.draw);
+        await animateSpinToResult(res.draw);
+      } else if (activeSpinPromiseRef.current) {
+        await activeSpinPromiseRef.current;
       }
     } catch (err) {
+      isRequestingRef.current = false;
+      setSpinPhase('idle');
       setError(err instanceof Error ? err.message : 'Gagal memutar roulette.');
       setAutoSpinning(false);
     }
   }
 
   async function handleAutoSpinAll() {
-    if (!category || autoSpinning) return;
+    if (!category || autoSpinning || isSpinning) return;
     autoSpinStopRef.current = false;
     setAutoSpinning(true);
     setError(null);
@@ -261,20 +395,32 @@ export const RouletteDrawView: React.FC<RouletteDrawViewProps> = ({
     try {
       let remaining = undrawnTeams.length;
       while (remaining > 0 && !autoSpinStopRef.current) {
+        idleSnapshotRef.current = latestPropsRef.current;
+        isRequestingRef.current = true;
+        setIsRevealed(false);
+
         const res = await apiRequest<{ draw: DrawSpinPayload }>(
           `/api/categories/${category.id}/draw/spin`,
           { method: 'POST', body: JSON.stringify({ reason: 'Putar otomatis panitia' }) }
         );
         if (res.draw.id !== lastProcessedDrawIdRef.current) {
           lastProcessedDrawIdRef.current = res.draw.id;
-          animateSpinToResult(res.draw);
+          await animateSpinToResult(res.draw);
+        } else if (activeSpinPromiseRef.current) {
+          await activeSpinPromiseRef.current;
         }
-        await new Promise((r) => setTimeout(r, 4000));
         remaining -= category.drawMode === 'individual' ? 2 : 1;
+        if (remaining > 0 && !autoSpinStopRef.current) {
+          // Pause briefly after wheel stops so audience sees the revealed result clearly
+          await new Promise((r) => setTimeout(r, 1300));
+        }
       }
     } catch (err) {
+      isRequestingRef.current = false;
+      setSpinPhase('idle');
       setError(err instanceof Error ? err.message : 'Putar otomatis berhenti.');
     } finally {
+      isRequestingRef.current = false;
       setAutoSpinning(false);
       onStateRefresh();
     }
@@ -292,17 +438,21 @@ export const RouletteDrawView: React.FC<RouletteDrawViewProps> = ({
       setShowResetModal(false);
       setResetReason('');
       setBannerResult(null);
+      setIsRevealed(false);
+      setSpinPhase('idle');
       onStateRefresh();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Gagal mereset undian.');
     }
   }
 
-  const drawLogs = auditLogs.filter(
+  const drawLogs = displayAuditLogs.filter(
     (l) =>
       (l.action === 'ROULETTE_DRAW' || l.action === 'RESET_DRAW') &&
       (!category || l.categoryId === category.id)
   );
+
+  const hasSeedPriority = undrawnTeams.some((t) => t.seed !== null);
 
   return (
     <div
@@ -332,6 +482,7 @@ export const RouletteDrawView: React.FC<RouletteDrawViewProps> = ({
               onClick={() => {
                 setSelectedCatId(c.id);
                 setBannerResult(null);
+                setIsRevealed(false);
               }}
               className={`min-h-[44px] px-4 py-2 rounded-xl text-sm font-semibold cursor-pointer whitespace-nowrap ${
                 category?.id === c.id
@@ -362,34 +513,118 @@ export const RouletteDrawView: React.FC<RouletteDrawViewProps> = ({
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Wheel Column */}
         <div className="lg:col-span-6 poster-card rounded-3xl p-6 flex flex-col items-center space-y-5">
-          <div className="relative flex items-center justify-center">
-            {/* Pointer Triangle */}
+          {/* Active Pool Turn Banner */}
+          {activeTargetTurn ? (
             <div
+              data-testid="roulette-turn-banner"
+              className={`w-full rounded-2xl px-4 py-3 border text-center transition-colors ${
+                spinPhase === 'slowdown'
+                  ? 'bg-[#E0A92E]/15 border-[#E0A92E] shadow-[0_0_24px_rgba(224,169,46,0.2)]'
+                  : isSpinning
+                  ? 'bg-[#6FF3F0]/12 border-[#6FF3F0]/70'
+                  : 'bg-[#042430]/90 border-[#6FF3F0]/35'
+              }`}
+            >
+              <div className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-widest text-[#6FF3F0]">
+                <Target className="w-3.5 h-3.5" />
+                <span>
+                  {isSpinning
+                    ? 'Sedang Memilih Pemain Untuk'
+                    : 'Giliran Pool Berikutnya'}
+                </span>
+              </div>
+              <div className="font-display text-2xl sm:text-3xl font-extrabold uppercase tracking-wide text-white mt-0.5">
+                Pool {activeTargetTurn.pool} · Posisi {activeTargetTurn.position}{' '}
+                <span className="text-[#E0A92E]">({activeTargetTurn.slotCode})</span>
+              </div>
+              {hasSeedPriority && !isSpinning && (
+                <div className="text-[11px] text-cyan-100/70 mt-0.5">
+                  Prioritas peserta ber-Seed disebar ke pool berbeda lebih dulu
+                </div>
+              )}
+            </div>
+          ) : (
+            <div
+              data-testid="roulette-turn-banner"
+              className="w-full rounded-2xl px-4 py-3 border border-emerald-400/30 bg-emerald-950/30 text-center"
+            >
+              <div className="text-xs font-bold uppercase tracking-wider text-emerald-300">
+                Semua Pool Kategori {category?.name} Sudah Lengkap
+              </div>
+            </div>
+          )}
+
+          <div className="relative flex items-center justify-center pt-1">
+            {/* Pointer Triangle with subtle mechanical kick on slice borders */}
+            <div
+              ref={pointerRef}
               aria-hidden="true"
-              className="absolute -top-2 left-1/2 -translate-x-1/2 z-10 w-0 h-0 border-l-[14px] border-r-[14px] border-t-[26px] border-l-transparent border-r-transparent border-t-[#E0A92E] drop-shadow-[0_4px_8px_rgba(0,0,0,0.6)]"
+              style={{ transform: 'translateX(-50%) rotate(0deg)', transformOrigin: '50% 4px' }}
+              className="absolute -top-2 left-1/2 z-10 w-0 h-0 border-l-[14px] border-r-[14px] border-t-[26px] border-l-transparent border-r-transparent border-t-[#E0A92E] drop-shadow-[0_4px_8px_rgba(0,0,0,0.6)]"
             />
             <canvas
               ref={canvasRef}
               data-testid="roulette-wheel-canvas"
               width={360}
               height={360}
-              className="w-[300px] h-[300px] sm:w-[360px] sm:h-[360px]"
+              className={`w-[300px] h-[300px] sm:w-[360px] sm:h-[360px] rounded-full transition-shadow duration-300 ${
+                spinPhase === 'slowdown'
+                  ? 'shadow-[0_0_36px_rgba(224,169,46,0.35)]'
+                  : isSpinning
+                  ? 'shadow-[0_0_24px_rgba(111,243,240,0.22)]'
+                  : ''
+              }`}
             />
           </div>
 
-          {bannerResult && (
-            <div className="w-full rounded-2xl bg-[#042430]/90 border border-[#E0A92E]/50 p-4 text-center space-y-1">
-              <div className="text-xs uppercase tracking-widest text-[#6FF3F0] inline-flex items-center gap-1.5">
+          {/* Result / Suspense Banner: NEVER show winner name until wheel stops! */}
+          {isSpinning && bannerResult ? (
+            <div
+              data-testid="roulette-suspense-banner"
+              className={`w-full rounded-2xl p-4 text-center space-y-1.5 border transition-colors ${
+                spinPhase === 'slowdown'
+                  ? 'bg-[#063A4E]/90 border-[#E0A92E] animate-pulse'
+                  : 'bg-[#042430]/90 border-[#6FF3F0]/45'
+              }`}
+            >
+              <div className="text-xs uppercase tracking-widest text-[#6FF3F0] inline-flex items-center gap-1.5 font-bold">
                 <Sparkles className="w-3.5 h-3.5" />
-                <span>{isSpinning ? 'Mengundi...' : 'Hasil Undian'}</span>
+                <span>
+                  {spinPhase === 'slowdown'
+                    ? 'Detik-Detik Penentuan...'
+                    : 'Roda Sedang Berputar...'}
+                </span>
               </div>
-              <div className="font-display text-2xl sm:text-3xl font-extrabold text-white">
-                {bannerResult.displayLabel}
+              <div className="font-display text-2xl sm:text-3xl font-extrabold text-[#E0A92E] tracking-wider">
+                ???
               </div>
-              <div className="text-sm font-semibold text-[#E0A92E]">
-                Masuk ke Pool {bannerResult.pool} — Posisi {bannerResult.poolPosition}
+              <div className="text-xs sm:text-sm text-cyan-100/80">
+                {spinPhase === 'slowdown'
+                  ? `Hampir berhenti! Siapa yang masuk ke Pool ${bannerResult.pool}${bannerResult.poolPosition}?`
+                  : `Menentukan pengisi Pool ${bannerResult.pool} — Posisi ${bannerResult.poolPosition}`}
               </div>
             </div>
+          ) : (
+            !isSpinning &&
+            isRevealed &&
+            bannerResult && (
+              <div
+                data-testid="roulette-result-banner"
+                className="w-full rounded-2xl bg-[#042430]/95 border-2 border-[#E0A92E] p-4 text-center space-y-1 shadow-[0_0_28px_rgba(224,169,46,0.2)]"
+              >
+                <div className="text-xs uppercase tracking-widest text-[#6FF3F0] inline-flex items-center gap-1.5 font-bold">
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>Hasil Undian Resmi</span>
+                </div>
+                <div className="font-display text-2xl sm:text-3xl font-extrabold text-white">
+                  {bannerResult.displayLabel}
+                </div>
+                <div className="text-sm font-semibold text-[#E0A92E]">
+                  Masuk ke Pool {bannerResult.pool} — Posisi {bannerResult.poolPosition} ({bannerResult.pool}
+                  {bannerResult.poolPosition})
+                </div>
+              </div>
+            )
           )}
 
           {isAdmin ? (
@@ -401,7 +636,15 @@ export const RouletteDrawView: React.FC<RouletteDrawViewProps> = ({
                 className="min-h-[48px] flex-1 min-w-[140px] px-5 py-3 rounded-xl bg-[#E0A92E] hover:bg-[#F3C44E] text-[#042836] font-bold text-base inline-flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
               >
                 <Play className="w-4 h-4 fill-current" />
-                <span>{isSpinning ? 'Berputar...' : 'Putar'}</span>
+                <span>
+                  {spinPhase === 'slowdown'
+                    ? 'Hampir Berhenti...'
+                    : isSpinning
+                    ? 'Berputar...'
+                    : activeTargetTurn
+                    ? `Putar (${activeTargetTurn.slotCode})`
+                    : 'Putar'}
+                </span>
               </button>
 
               {!autoSpinning ? (
@@ -451,42 +694,67 @@ export const RouletteDrawView: React.FC<RouletteDrawViewProps> = ({
               const assigned = categoryTeams
                 .filter((t) => t.pool === letter)
                 .sort((a, b) => (a.poolPosition ?? 99) - (b.poolPosition ?? 99));
+              const isTargetPool = activeTargetTurn?.pool === letter;
               return (
-                <div key={letter} className="poster-card rounded-2xl p-4 space-y-3">
-                  <div className="flex items-center justify-between border-b border-white/10 pb-2">
-                    <h3 className="font-display text-xl font-bold uppercase text-[#E0A92E]">
-                      Pool {letter}
-                    </h3>
-                    <span className="text-xs text-cyan-100/70">{assigned.length} tim</span>
+                <div
+                  key={letter}
+                  className={`poster-card rounded-2xl p-4 space-y-3 transition-all ${
+                    isTargetPool
+                      ? 'border-[#6FF3F0]/70 ring-1 ring-[#6FF3F0]/35'
+                      : ''
+                  }`}
+                >
+                  <div className="flex items-center justify-between border-b border-white/10 pb-2 gap-2">
+                    <div className="flex items-center gap-2">
+                      <h3 className="font-display text-xl font-bold uppercase text-[#E0A92E]">
+                        Pool {letter}
+                      </h3>
+                      {isTargetPool && activeTargetTurn && (
+                        <span className="rounded-md bg-[#6FF3F0]/15 border border-[#6FF3F0]/45 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[#6FF3F0]">
+                          {isSpinning
+                            ? `Diundi: ${activeTargetTurn.slotCode}`
+                            : `Giliran: ${activeTargetTurn.slotCode}`}
+                        </span>
+                      )}
+                    </div>
+                    <span className="text-xs text-cyan-100/70 shrink-0">{assigned.length} tim</span>
                   </div>
                   {assigned.length === 0 ? (
                     <p className="text-xs text-cyan-100/50 py-2">Menunggu hasil undian...</p>
                   ) : (
                     <ol className="space-y-2">
-                      {assigned.map((t, idx) => (
-                        <li
-                          key={t.id}
-                          className="rounded-xl bg-[#042430]/80 px-3 py-2 flex items-center justify-between gap-2 text-sm"
-                        >
-                          <div className="min-w-0">
-                            <div className="font-semibold text-white truncate">
-                              <span className="text-[#6FF3F0] mr-2 tabular-score">
-                                {letter}
-                                {t.poolPosition ?? idx + 1}
+                      {assigned.map((t, idx) => {
+                        const justLanded =
+                          !isSpinning && isRevealed && bannerResult?.selectedTeamId === t.id;
+                        return (
+                          <li
+                            key={t.id}
+                            className={`rounded-xl px-3 py-2 flex items-center justify-between gap-2 text-sm border transition-colors ${
+                              justLanded
+                                ? 'bg-[#074458] border-[#E0A92E]/70'
+                                : 'bg-[#042430]/80 border-transparent'
+                            }`}
+                          >
+                            <div className="min-w-0">
+                              <div className="font-semibold text-white truncate">
+                                <span className="text-[#6FF3F0] mr-2 tabular-score">
+                                  {letter}
+                                  {t.poolPosition ?? idx + 1}
+                                </span>
+                                {t.name}
+                              </div>
+                              <div className="text-[11px] text-cyan-100/65 truncate">
+                                {t.player1} / {t.player2}
+                              </div>
+                            </div>
+                            {t.seed && (
+                              <span className="text-xs font-bold text-[#E0A92E] shrink-0">
+                                Seed {t.seed}
                               </span>
-                              {t.name}
-                            </div>
-                            <div className="text-[11px] text-cyan-100/65 truncate">
-                              {t.player1} / {t.player2}
-                            </div>
-                          </div>
-                          {t.seed && (
-                            <span className="text-xs font-bold text-[#E0A92E] shrink-0">
-                              Seed {t.seed}
-                            </span>
-                          )}
-                        </li>
-                      ))}
+                            )}
+                          </li>
+                        );
+                      })}
                     </ol>
                   )}
                 </div>
