@@ -20,6 +20,7 @@ import { HeroSection } from './components/HeroSection';
 import { PublicViews } from './components/PublicViews';
 import { RefereeConsole } from './components/RefereeConsole';
 import { RouletteDrawView } from './components/RouletteDrawView';
+import { SponsorTicker } from './components/SponsorTicker';
 import { TvModeView } from './components/TvModeView';
 import type {
   DrawSpinPayload,
@@ -167,8 +168,10 @@ export default function App() {
 
   return (
     <div className="min-h-screen poster-arena-bg text-white flex flex-col pb-24 md:pb-8">
-      {/* Top Bar Contract: Brand Wordmark — Nav Links — Primary Action */}
-      <header className="sticky top-0 z-40 bg-[#042836]/90 backdrop-blur-md border-b border-white/10">
+      {/* Sticky Top Shell: Top Navbar + Sponsor Running Marquee */}
+      <div className="sticky top-0 z-40">
+        {/* Top Bar Contract: Brand Wordmark — Nav Links — Primary Action */}
+        <header className="bg-[#042836]/95 backdrop-blur-md border-b border-white/10">
         <div className="max-w-7xl mx-auto px-3 sm:px-6 h-16 flex items-center justify-between gap-2 sm:gap-4 lg:gap-8">
           <button
             type="button"
@@ -262,7 +265,9 @@ export default function App() {
             )}
           </div>
         </div>
-      </header>
+        </header>
+        <SponsorTicker sponsors={state.tournament.sponsors ?? []} />
+      </div>
 
       {/* Secondary Staff / Mode Workspace Toolbar (below header fold per Top Bar Contract) */}
       <div className="max-w-7xl w-full mx-auto px-4 sm:px-6 pt-4">

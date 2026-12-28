@@ -52,8 +52,29 @@
   animation: liveBlink 1.5s ease-in-out infinite;
 }
 
+@keyframes sponsorMarquee {
+  0% {
+    transform: translate3d(0, 0, 0);
+  }
+  100% {
+    transform: translate3d(-50%, 0, 0);
+  }
+}
+
+.animate-sponsor-marquee {
+  animation: sponsorMarquee 32s linear infinite;
+  will-change: transform;
+}
+
+.sponsor-ticker-group:hover .animate-sponsor-marquee {
+  animation-play-state: paused;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-live-blink {
+    animation: none;
+  }
+  .animate-sponsor-marquee {
     animation: none;
   }
 }
