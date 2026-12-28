@@ -131,6 +131,15 @@
       0 2px 10px rgba(0, 0, 0, 0.22);
   }
 
+  .liquid-glass-slider {
+    transition:
+      transform 340ms cubic-bezier(0.22, 1, 0.36, 1),
+      width 340ms cubic-bezier(0.22, 1, 0.36, 1),
+      height 340ms cubic-bezier(0.22, 1, 0.36, 1),
+      opacity 200ms ease;
+    will-change: transform, width, opacity;
+  }
+
   .liquid-glass-orb {
     background: radial-gradient(
       circle at 32% 24%,

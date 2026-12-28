@@ -23,6 +23,7 @@ import type {
   TournamentStateSnapshot,
   UserPublic,
 } from './lib/types';
+import { useSlidingNavIndicator } from './hooks/useSlidingNavIndicator';
 import { apiRequest } from './utils/api';
 
 type AppTab =
@@ -37,6 +38,8 @@ type AppTab =
   | 'referee'
   | 'admin';
 
+const SLIDING_NAV_TABS: readonly AppTab[] = ['home', 'schedule', 'pools', 'bracket'];
+
 export default function App() {
   const [state, setState] = useState<TournamentStateSnapshot | null>(null);
   const [currentUser, setCurrentUser] = useState<UserPublic | null>(null);
@@ -46,6 +49,10 @@ export default function App() {
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [socketConnected, setSocketConnected] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
+
+  const navVisible = Boolean(state) && activeTab !== 'tv';
+  const desktopNav = useSlidingNavIndicator(activeTab, SLIDING_NAV_TABS, navVisible);
+  const mobileNav = useSlidingNavIndicator(activeTab, SLIDING_NAV_TABS, navVisible);
 
   const fetchState = useCallback(async () => {
     try {
@@ -182,10 +189,17 @@ export default function App() {
           </button>
 
           <nav
+            ref={desktopNav.containerRef}
             aria-label="Navigasi utama desktop"
             data-testid="desktop-top-nav"
-            className="hidden md:flex items-center gap-1.5 px-2 py-1 rounded-2xl bg-[#021720]/60 border border-white/15 shadow-[inset_0_1px_0_rgba(255,255,255,0.16)]"
+            className="relative hidden md:flex items-center gap-1.5 px-2 py-1 rounded-2xl bg-[#021720]/60 border border-white/15 shadow-[inset_0_1px_0_rgba(255,255,255,0.16)]"
           >
+            <span
+              ref={desktopNav.indicatorRef}
+              data-testid="desktop-nav-highlight"
+              aria-hidden="true"
+              className="pointer-events-none absolute top-0 left-0 z-0 rounded-xl liquid-glass-pill liquid-glass-slider opacity-0"
+            />
             {(
               [
                 ['home', 'Beranda', Home],
@@ -196,12 +210,13 @@ export default function App() {
               return (
                 <button
                   key={tab}
+                  ref={desktopNav.setItemRef(tab)}
                   type="button"
                   onClick={() => setActiveTab(tab)}
-                  className={`flex flex-col items-center justify-center min-w-[64px] h-12 px-3 rounded-xl text-[11px] font-medium transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+                  className={`relative z-10 flex flex-col items-center justify-center min-w-[64px] h-12 px-3 rounded-xl text-[11px] font-medium transition-colors duration-200 cursor-pointer whitespace-nowrap shrink-0 ${
                     active
-                      ? 'liquid-glass-pill text-[#E0A92E] font-semibold'
-                      : 'text-cyan-50/80 hover:text-white hover:bg-white/[0.06]'
+                      ? 'text-[#E0A92E] font-semibold'
+                      : 'text-cyan-50/80 hover:text-white'
                   }`}
                 >
                   <Icon className="w-4 h-4 mb-0.5 drop-shadow-sm" />
@@ -215,7 +230,7 @@ export default function App() {
               data-testid="desktop-nav-live-circle"
               aria-label={liveMatchCount > 0 ? `Live (${liveMatchCount} pertandingan aktif)` : 'Live'}
               onClick={() => setActiveTab('live')}
-              className={`mx-1 w-[54px] h-[54px] rounded-full flex flex-col items-center justify-center transition-all cursor-pointer shrink-0 ${
+              className={`relative z-20 mx-1 w-[54px] h-[54px] rounded-full flex flex-col items-center justify-center transition-all duration-300 cursor-pointer shrink-0 ${
                 activeTab === 'live'
                   ? 'liquid-glass-orb-active text-[#042836]'
                   : 'liquid-glass-orb text-white hover:brightness-110'
@@ -237,12 +252,13 @@ export default function App() {
               return (
                 <button
                   key={tab}
+                  ref={desktopNav.setItemRef(tab)}
                   type="button"
                   onClick={() => setActiveTab(tab)}
-                  className={`flex flex-col items-center justify-center min-w-[64px] h-12 px-3 rounded-xl text-[11px] font-medium transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+                  className={`relative z-10 flex flex-col items-center justify-center min-w-[64px] h-12 px-3 rounded-xl text-[11px] font-medium transition-colors duration-200 cursor-pointer whitespace-nowrap shrink-0 ${
                     active
-                      ? 'liquid-glass-pill text-[#E0A92E] font-semibold'
-                      : 'text-cyan-50/80 hover:text-white hover:bg-white/[0.06]'
+                      ? 'text-[#E0A92E] font-semibold'
+                      : 'text-cyan-50/80 hover:text-white'
                   }`}
                 >
                   <Icon className="w-4 h-4 mb-0.5 drop-shadow-sm" />
@@ -358,7 +374,17 @@ export default function App() {
           <span className="pointer-events-none absolute inset-x-6 top-0 h-px bg-gradient-to-r from-transparent via-white/70 to-transparent" />
         </div>
 
-        <div className="relative grid grid-cols-[1fr_78px_1fr] items-center h-16 px-1.5">
+        <div
+          ref={mobileNav.containerRef}
+          className="relative grid grid-cols-[1fr_78px_1fr] items-center h-16 px-1.5"
+        >
+          <span
+            ref={mobileNav.indicatorRef}
+            data-testid="mobile-nav-highlight"
+            aria-hidden="true"
+            className="pointer-events-none absolute top-0 left-0 z-0 rounded-2xl liquid-glass-pill liquid-glass-slider opacity-0"
+          />
+
           {/* Left 2 tabs */}
           <div className="grid grid-cols-2 h-full items-center gap-0.5">
             {(
@@ -371,11 +397,12 @@ export default function App() {
               return (
                 <button
                   key={tab}
+                  ref={mobileNav.setItemRef(tab)}
                   type="button"
                   onClick={() => setActiveTab(tab)}
-                  className={`flex flex-col items-center justify-center min-h-[48px] rounded-2xl text-[10px] font-medium transition-all cursor-pointer ${
+                  className={`relative z-10 flex flex-col items-center justify-center min-h-[48px] rounded-2xl text-[10px] font-medium transition-colors duration-200 cursor-pointer ${
                     active
-                      ? 'liquid-glass-pill text-[#E0A92E] font-semibold'
+                      ? 'text-[#E0A92E] font-semibold'
                       : 'text-cyan-50/80 hover:text-white'
                   }`}
                 >
@@ -387,13 +414,13 @@ export default function App() {
           </div>
 
           {/* Center standalone big Liquid Glass LIVE orb */}
-          <div className="relative flex items-center justify-center h-full">
+          <div className="relative z-20 flex items-center justify-center h-full">
             <button
               type="button"
               data-testid="mobile-nav-live-circle"
               aria-label={liveMatchCount > 0 ? `Live (${liveMatchCount} pertandingan aktif)` : 'Live'}
               onClick={() => setActiveTab('live')}
-              className={`relative -mt-6 w-[66px] h-[66px] rounded-full flex flex-col items-center justify-center transition-all cursor-pointer overflow-hidden ${
+              className={`relative -mt-6 w-[66px] h-[66px] rounded-full flex flex-col items-center justify-center transition-all duration-300 cursor-pointer overflow-hidden ${
                 activeTab === 'live'
                   ? 'liquid-glass-orb-active text-[#042836]'
                   : 'liquid-glass-orb text-white'
@@ -418,11 +445,12 @@ export default function App() {
               return (
                 <button
                   key={tab}
+                  ref={mobileNav.setItemRef(tab)}
                   type="button"
                   onClick={() => setActiveTab(tab)}
-                  className={`flex flex-col items-center justify-center min-h-[48px] rounded-2xl text-[10px] font-medium transition-all cursor-pointer ${
+                  className={`relative z-10 flex flex-col items-center justify-center min-h-[48px] rounded-2xl text-[10px] font-medium transition-colors duration-200 cursor-pointer ${
                     active
-                      ? 'liquid-glass-pill text-[#E0A92E] font-semibold'
+                      ? 'text-[#E0A92E] font-semibold'
                       : 'text-cyan-50/80 hover:text-white'
                   }`}
                 >
