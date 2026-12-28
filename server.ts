@@ -418,6 +418,10 @@ async function startServer() {
           name: typeof s.name === 'string' ? s.name.trim() : '',
           subtitle: typeof s.subtitle === 'string' && s.subtitle.trim() ? s.subtitle.trim() : undefined,
           logoUrl: typeof s.logoUrl === 'string' && s.logoUrl.trim() ? s.logoUrl.trim() : undefined,
+          logoZoom:
+            typeof s.logoZoom === 'number' && Number.isFinite(s.logoZoom)
+              ? Math.max(1, Math.min(3, Math.round(s.logoZoom * 4) / 4))
+              : undefined,
         }))
         .filter((s) => s.name.length > 0);
     }

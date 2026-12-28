@@ -13,6 +13,7 @@ export interface SponsorItem {
   name: string;
   subtitle?: string;
   logoUrl?: string;
+  logoZoom?: number;
 }
 
 export interface Tournament {

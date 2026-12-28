@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Maximize2, Minimize2, Pause, Play, X } from 'lucide-react';
 import { formatPointDisplay, getCompletedSetSummary, getEffectiveMatchRules } from '../lib/padelScoring';
+import { getSponsorLogoZoomClass } from '../lib/sponsorZoom';
 import type { Category, Match, Team, Tournament } from '../lib/types';
 
 interface TvModeViewProps {
@@ -229,14 +230,18 @@ export const TvModeView: React.FC<TvModeViewProps> = ({
         <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-sm font-semibold text-white/90">
           {(tournament.sponsors ?? []).map((sp) =>
             sp.logoUrl ? (
-              <img
+              <div
                 key={sp.id}
-                src={sp.logoUrl}
-                alt={sp.name}
-                title={sp.name}
-                referrerPolicy="no-referrer"
-                className="h-8 w-auto max-w-[140px] object-contain"
-              />
+                className="h-9 max-w-[140px] flex items-center justify-center overflow-hidden"
+              >
+                <img
+                  src={sp.logoUrl}
+                  alt={sp.name}
+                  title={sp.name}
+                  referrerPolicy="no-referrer"
+                  className={`h-8 w-auto max-w-[140px] object-contain origin-center ${getSponsorLogoZoomClass(sp.logoZoom)}`}
+                />
+              </div>
             ) : (
               <span key={sp.id}>{sp.name}</span>
             )

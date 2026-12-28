@@ -2,6 +2,7 @@ import React from 'react';
 import { CalendarDays, MapPin, Trophy } from 'lucide-react';
 import { formatPointDisplay, getCompletedSetSummary, getEffectiveMatchRules } from '../lib/padelScoring';
 import type { Category, Match, Team, Tournament } from '../lib/types';
+import { getSponsorLogoZoomClass } from '../lib/sponsorZoom';
 import { QuickMenuGrid, type QuickMenuTab } from './QuickMenuGrid';
 
 interface HeroSectionProps {
@@ -317,13 +318,15 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
               className="rounded-xl bg-[#042430]/75 border border-white/10 px-3 py-3 text-center flex flex-col items-center justify-center min-h-[76px]"
             >
               {sp.logoUrl ? (
-                <img
-                  src={sp.logoUrl}
-                  alt={sp.name}
-                  title={sp.name}
-                  referrerPolicy="no-referrer"
-                  className="max-h-12 w-auto max-w-full object-contain"
-                />
+                <div className="w-full h-12 flex items-center justify-center overflow-hidden">
+                  <img
+                    src={sp.logoUrl}
+                    alt={sp.name}
+                    title={sp.name}
+                    referrerPolicy="no-referrer"
+                    className={`max-h-12 w-auto max-w-full object-contain origin-center ${getSponsorLogoZoomClass(sp.logoZoom)}`}
+                  />
+                </div>
               ) : (
                 <>
                   <div className="font-display text-lg font-bold text-white tracking-wide leading-tight">

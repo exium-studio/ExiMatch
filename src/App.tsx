@@ -166,8 +166,8 @@ export default function App() {
       {/* Sticky Top Shell: Top Navbar + Sponsor Running Marquee */}
       <div className="sticky top-0 z-40">
         {/* Top Bar Contract: Brand Wordmark — Nav Links — Primary Action */}
-        <header className="bg-[#042836]/95 backdrop-blur-md border-b border-white/10">
-        <div className="max-w-7xl mx-auto px-3 sm:px-6 h-16 flex items-center justify-between gap-2 sm:gap-4 lg:gap-8">
+        <header className="liquid-glass-header-dark">
+        <div className="max-w-7xl mx-auto px-3 sm:px-6 h-16 md:h-[72px] flex items-center justify-between gap-2 sm:gap-4 lg:gap-8">
           <button
             type="button"
             onClick={() => setActiveTab('home')}
@@ -177,65 +177,79 @@ export default function App() {
             <img
               src="/assets/aistudio/IMG_20261227_174602_ffd5c482.jpg"
               alt="EXIMATCH by EXIUM Tournament System"
-              className="h-10 sm:h-12 w-auto object-contain block"
+              className="h-10 sm:h-11 w-auto object-contain block"
             />
           </button>
 
-          <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-cyan-100/80">
+          <nav
+            aria-label="Navigasi utama desktop"
+            data-testid="desktop-top-nav"
+            className="hidden md:flex items-center gap-1.5 px-2 py-1 rounded-2xl bg-[#021720]/60 border border-white/15 shadow-[inset_0_1px_0_rgba(255,255,255,0.16)]"
+          >
+            {(
+              [
+                ['home', 'Beranda', Home],
+                ['schedule', 'Jadwal', Calendar],
+              ] as Array<[AppTab, string, typeof Home]>
+            ).map(([tab, label, Icon]) => {
+              const active = activeTab === tab;
+              return (
+                <button
+                  key={tab}
+                  type="button"
+                  onClick={() => setActiveTab(tab)}
+                  className={`flex flex-col items-center justify-center min-w-[64px] h-12 px-3 rounded-xl text-[11px] font-medium transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+                    active
+                      ? 'liquid-glass-pill text-[#E0A92E] font-semibold'
+                      : 'text-cyan-50/80 hover:text-white hover:bg-white/[0.06]'
+                  }`}
+                >
+                  <Icon className="w-4 h-4 mb-0.5 drop-shadow-sm" />
+                  <span>{label}</span>
+                </button>
+              );
+            })}
+
             <button
               type="button"
-              onClick={() => setActiveTab('home')}
-              className={`whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
-                activeTab === 'home' ? 'text-[#E0A92E] font-semibold' : 'hover:text-white'
-              }`}
-            >
-              Beranda
-            </button>
-            <button
-              type="button"
+              data-testid="desktop-nav-live-circle"
+              aria-label={liveMatchCount > 0 ? `Live (${liveMatchCount} pertandingan aktif)` : 'Live'}
               onClick={() => setActiveTab('live')}
-              className={`whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
-                activeTab === 'live' ? 'text-[#E0A92E] font-semibold' : 'hover:text-white'
+              className={`mx-1 w-[54px] h-[54px] rounded-full flex flex-col items-center justify-center transition-all cursor-pointer shrink-0 ${
+                activeTab === 'live'
+                  ? 'liquid-glass-orb-active text-[#042836]'
+                  : 'liquid-glass-orb text-white hover:brightness-110'
               }`}
             >
-              Live
+              <Radio className="w-4 h-4 drop-shadow-sm" />
+              <span className="text-[9px] font-extrabold uppercase tracking-wider leading-none mt-0.5">
+                Live
+              </span>
             </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('schedule')}
-              className={`whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
-                activeTab === 'schedule' ? 'text-[#E0A92E] font-semibold' : 'hover:text-white'
-              }`}
-            >
-              Jadwal
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('pools')}
-              className={`whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
-                activeTab === 'pools' ? 'text-[#E0A92E] font-semibold' : 'hover:text-white'
-              }`}
-            >
-              Pool
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('bracket')}
-              className={`whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
-                activeTab === 'bracket' ? 'text-[#E0A92E] font-semibold' : 'hover:text-white'
-              }`}
-            >
-              Bagan
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('participants')}
-              className={`whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
-                activeTab === 'participants' ? 'text-[#E0A92E] font-semibold' : 'hover:text-white'
-              }`}
-            >
-              Peserta
-            </button>
+
+            {(
+              [
+                ['pools', 'Pool', LayoutGrid],
+                ['bracket', 'Bagan', GitBranch],
+              ] as Array<[AppTab, string, typeof Home]>
+            ).map(([tab, label, Icon]) => {
+              const active = activeTab === tab;
+              return (
+                <button
+                  key={tab}
+                  type="button"
+                  onClick={() => setActiveTab(tab)}
+                  className={`flex flex-col items-center justify-center min-w-[64px] h-12 px-3 rounded-xl text-[11px] font-medium transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+                    active
+                      ? 'liquid-glass-pill text-[#E0A92E] font-semibold'
+                      : 'text-cyan-50/80 hover:text-white hover:bg-white/[0.06]'
+                  }`}
+                >
+                  <Icon className="w-4 h-4 mb-0.5 drop-shadow-sm" />
+                  <span>{label}</span>
+                </button>
+              );
+            })}
           </nav>
 
           <div className="flex items-center gap-2 shrink-0">
@@ -334,13 +348,15 @@ export default function App() {
       <nav
         aria-label="Navigasi utama ponsel"
         data-testid="mobile-bottom-nav"
-        className="md:hidden fixed bottom-3 left-3 right-3 z-40 rounded-[28px] liquid-glass-bar pb-[env(safe-area-inset-bottom)]"
+        className="md:hidden fixed bottom-3 left-3 right-3 z-40 rounded-[28px] pb-[env(safe-area-inset-bottom)]"
       >
-        {/* Top curved glass sheen */}
-        <span
+        {/* Masked Liquid Glass surface with circular notch so no bar line crosses inside the Live orb */}
+        <div
           aria-hidden="true"
-          className="pointer-events-none absolute inset-x-6 top-0 h-px bg-gradient-to-r from-transparent via-white/70 to-transparent"
-        />
+          className="liquid-glass-bar liquid-glass-bar-cutout pointer-events-none absolute inset-0 rounded-[28px] overflow-hidden"
+        >
+          <span className="pointer-events-none absolute inset-x-6 top-0 h-px bg-gradient-to-r from-transparent via-white/70 to-transparent" />
+        </div>
 
         <div className="relative grid grid-cols-[1fr_78px_1fr] items-center h-16 px-1.5">
           {/* Left 2 tabs */}
@@ -377,27 +393,12 @@ export default function App() {
               data-testid="mobile-nav-live-circle"
               aria-label={liveMatchCount > 0 ? `Live (${liveMatchCount} pertandingan aktif)` : 'Live'}
               onClick={() => setActiveTab('live')}
-              className={`relative -mt-6 w-[66px] h-[66px] rounded-full flex flex-col items-center justify-center transition-all ring-4 ring-[#031F2B]/40 cursor-pointer overflow-hidden ${
+              className={`relative -mt-6 w-[66px] h-[66px] rounded-full flex flex-col items-center justify-center transition-all cursor-pointer overflow-hidden ${
                 activeTab === 'live'
                   ? 'liquid-glass-orb-active text-[#042836]'
                   : 'liquid-glass-orb text-white'
               }`}
             >
-              {/* Specular top liquid highlight arc */}
-              <span
-                aria-hidden="true"
-                className="pointer-events-none absolute top-1 left-2.5 right-2.5 h-4 rounded-full bg-gradient-to-b from-white/50 to-transparent"
-              />
-              {liveMatchCount > 0 && (
-                <span
-                  aria-hidden="true"
-                  className={`absolute top-2 right-2.5 w-2.5 h-2.5 rounded-full animate-live-blink ${
-                    activeTab === 'live'
-                      ? 'bg-[#042836]'
-                      : 'bg-[#6FF3F0] shadow-[0_0_8px_#6FF3F0]'
-                  }`}
-                />
-              )}
               <Radio className="relative w-6 h-6 drop-shadow-sm" />
               <span className="relative text-[10px] font-extrabold uppercase tracking-wider leading-none mt-0.5">
                 Live

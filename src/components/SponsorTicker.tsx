@@ -1,4 +1,5 @@
 import React from 'react';
+import { getSponsorLogoZoomClass } from '../lib/sponsorZoom';
 import type { SponsorItem } from '../lib/types';
 
 interface SponsorTickerProps {
@@ -20,12 +21,14 @@ export const SponsorTicker: React.FC<SponsorTickerProps> = ({ sponsors }) => {
           className="inline-flex items-center gap-2.5 shrink-0 whitespace-nowrap"
         >
           {sp.logoUrl && (
-            <img
-              src={sp.logoUrl}
-              alt={ariaHidden ? '' : sp.name}
-              referrerPolicy="no-referrer"
-              className="h-6 w-auto max-w-[76px] object-contain rounded-sm shrink-0"
-            />
+            <span className="h-8 min-w-[36px] max-w-[96px] rounded-sm overflow-hidden inline-flex items-center justify-center shrink-0">
+              <img
+                src={sp.logoUrl}
+                alt={ariaHidden ? '' : sp.name}
+                referrerPolicy="no-referrer"
+                className={`h-6 w-auto max-w-[76px] object-contain origin-center ${getSponsorLogoZoomClass(sp.logoZoom)}`}
+              />
+            </span>
           )}
           <span className="font-display text-sm sm:text-base font-bold uppercase tracking-wide text-white">
             {sp.name}
@@ -48,7 +51,7 @@ export const SponsorTicker: React.FC<SponsorTickerProps> = ({ sponsors }) => {
     <div
       data-testid="sticky-sponsor-ticker"
       aria-label="Sponsor turnamen"
-      className="w-full bg-[#021B25]/95 backdrop-blur-md border-b border-[#6FF3F0]/20 overflow-hidden"
+      className="w-full bg-[#021720]/82 backdrop-blur-xl border-b border-[#6FF3F0]/20 overflow-hidden"
     >
       <div className="max-w-7xl mx-auto px-3 sm:px-6 h-10 flex items-center gap-3">
         <span className="shrink-0 text-[10px] font-extrabold uppercase tracking-[0.18em] text-[#E0A92E] border-r border-white/15 pr-3">

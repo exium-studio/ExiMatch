@@ -11,12 +11,18 @@ import {
   Trash2,
   UserPlus,
   X,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import {
   formatScoringSummary,
   getEffectiveMatchRules,
   normalizeScoringRules,
 } from '../lib/padelScoring';
+import {
+  getSponsorLogoZoomClass,
+  normalizeSponsorLogoZoom,
+} from '../lib/sponsorZoom';
 import type {
   AuditLog,
   Category,
@@ -73,6 +79,8 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
   const [newSponsorName, setNewSponsorName] = useState('');
   const [newSponsorSub, setNewSponsorSub] = useState('');
   const [newSponsorLogo, setNewSponsorLogo] = useState('');
+  const [newSponsorLogoZoom, setNewSponsorLogoZoom] = useState(1);
+  const [sponsorZoomDrafts, setSponsorZoomDrafts] = useState<Record<string, number>>({});
 
   // Category editor
   const activeCat = categories.find((c) => c.id === selectedCatId) ?? categories[0];
@@ -197,6 +205,7 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
     try {
       const compressed = await compressSponsorLogo(file);
       setNewSponsorLogo(compressed);
+      setNewSponsorLogoZoom(1);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Gagal memproses foto logo.');
     }
@@ -205,6 +214,7 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
   async function addSponsor(e: React.FormEvent) {
     e.preventDefault();
     if (!newSponsorName.trim()) return;
+    const nextZoom = normalizeSponsorLogoZoom(newSponsorLogoZoom);
     const nextSponsors = [
       ...(tournament.sponsors ?? []),
       {
@@ -212,6 +222,7 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
         name: newSponsorName.trim(),
         subtitle: newSponsorSub.trim() || undefined,
         logoUrl: newSponsorLogo.trim() || undefined,
+        logoZoom: newSponsorLogo.trim() && nextZoom > 1 ? nextZoom : undefined,
       },
     ];
     try {
@@ -222,6 +233,7 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
       setNewSponsorName('');
       setNewSponsorSub('');
       setNewSponsorLogo('');
+      setNewSponsorLogoZoom(1);
       notify('Sponsor ditambahkan.');
       onStateRefresh();
     } catch (err) {
@@ -237,8 +249,13 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
         logoUrl = await compressSponsorLogo(fileOrClear);
       }
       const nextSponsors = (tournament.sponsors ?? []).map((s) =>
-        s.id === id ? { ...s, logoUrl } : s
+        s.id === id ? { ...s, logoUrl, logoZoom: logoUrl ? 1 : undefined } : s
       );
+      setSponsorZoomDrafts((prev) => {
+        const copy = { ...prev };
+        delete copy[id];
+        return copy;
+      });
       await apiRequest('/api/tournament', {
         method: 'PUT',
         body: JSON.stringify({ sponsors: nextSponsors }),
@@ -247,6 +264,25 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
       onStateRefresh();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Gagal memperbarui logo sponsor.');
+    }
+  }
+
+  async function updateSponsorLogoZoom(id: string, zoomValue: number) {
+    const normalized = normalizeSponsorLogoZoom(zoomValue);
+    setSponsorZoomDrafts((prev) => ({ ...prev, [id]: normalized }));
+    setErrorMsg(null);
+    try {
+      const nextSponsors = (tournament.sponsors ?? []).map((s) =>
+        s.id === id ? { ...s, logoZoom: normalized > 1 ? normalized : undefined } : s
+      );
+      await apiRequest('/api/tournament', {
+        method: 'PUT',
+        body: JSON.stringify({ sponsors: nextSponsors }),
+      });
+      notify(`Zoom logo diperbarui (${normalized}x).`);
+      onStateRefresh();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal menyimpan zoom logo sponsor.');
     }
   }
 
@@ -638,16 +674,52 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                     />
                   </label>
                   {newSponsorLogo && (
-                    <div className="inline-flex items-center gap-2 rounded-xl bg-[#042430] border border-[#6FF3F0]/30 px-2.5 py-1">
-                      <img
-                        src={newSponsorLogo}
-                        alt="Preview logo sponsor"
-                        className="h-8 w-auto max-w-[96px] object-contain"
-                      />
+                    <div className="flex flex-wrap items-center gap-2.5 rounded-xl bg-[#042430] border border-[#6FF3F0]/30 px-3 py-2">
+                      <div className="w-20 h-10 rounded-lg bg-[#021923] border border-white/10 flex items-center justify-center overflow-hidden shrink-0">
+                        <img
+                          src={newSponsorLogo}
+                          alt="Preview logo sponsor"
+                          className={`max-h-9 max-w-full object-contain origin-center transition-transform ${getSponsorLogoZoomClass(newSponsorLogoZoom)}`}
+                        />
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          aria-label="Perkecil zoom preview logo"
+                          onClick={() => setNewSponsorLogoZoom((z) => normalizeSponsorLogoZoom(z - 0.25))}
+                          className="w-7 h-7 rounded-md bg-white/5 hover:bg-white/15 flex items-center justify-center text-cyan-100 cursor-pointer"
+                        >
+                          <ZoomOut className="w-3.5 h-3.5" />
+                        </button>
+                        <input
+                          type="range"
+                          aria-label="Zoom level logo sponsor baru"
+                          min={1}
+                          max={3}
+                          step={0.25}
+                          value={newSponsorLogoZoom}
+                          onChange={(e) => setNewSponsorLogoZoom(normalizeSponsorLogoZoom(Number(e.target.value)))}
+                          className="w-24 accent-[#6FF3F0] cursor-pointer"
+                        />
+                        <button
+                          type="button"
+                          aria-label="Perbesar zoom preview logo"
+                          onClick={() => setNewSponsorLogoZoom((z) => normalizeSponsorLogoZoom(z + 0.25))}
+                          className="w-7 h-7 rounded-md bg-white/5 hover:bg-white/15 flex items-center justify-center text-cyan-100 cursor-pointer"
+                        >
+                          <ZoomIn className="w-3.5 h-3.5" />
+                        </button>
+                        <span className="text-[11px] font-bold text-[#6FF3F0] tabular-nums min-w-[34px] text-center">
+                          {newSponsorLogoZoom}x
+                        </span>
+                      </div>
                       <button
                         type="button"
                         aria-label="Hapus preview foto logo"
-                        onClick={() => setNewSponsorLogo('')}
+                        onClick={() => {
+                          setNewSponsorLogo('');
+                          setNewSponsorLogoZoom(1);
+                        }}
                         className="p-1 rounded text-red-300 hover:bg-red-950/40 cursor-pointer"
                       >
                         <X className="w-3.5 h-3.5" />
@@ -661,68 +733,125 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
               </div>
             </form>
             <div className="divide-y divide-white/10">
-              {(tournament.sponsors ?? []).map((sp) => (
-                <div key={sp.id} className="py-2.5 flex items-center justify-between gap-3">
-                  <div className="flex items-center gap-3 min-w-0">
-                    {sp.logoUrl ? (
-                      <div className="w-14 h-10 rounded-lg bg-[#042430] border border-[#6FF3F0]/25 p-1 flex items-center justify-center shrink-0">
-                        <img
-                          src={sp.logoUrl}
-                          alt={sp.name}
-                          className="max-h-8 max-w-full object-contain"
-                        />
+              {(tournament.sponsors ?? []).map((sp) => {
+                const activeZoom = sponsorZoomDrafts[sp.id] ?? normalizeSponsorLogoZoom(sp.logoZoom);
+                return (
+                <div key={sp.id} className="py-2.5 space-y-2">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                      {sp.logoUrl ? (
+                        <div className="w-16 h-10 rounded-lg bg-[#042430] border border-[#6FF3F0]/25 p-1 flex items-center justify-center overflow-hidden shrink-0">
+                          <img
+                            src={sp.logoUrl}
+                            alt={sp.name}
+                            className={`max-h-8 max-w-full object-contain origin-center transition-transform ${getSponsorLogoZoomClass(activeZoom)}`}
+                          />
+                        </div>
+                      ) : (
+                        <div className="w-16 h-10 rounded-lg bg-[#042430] border border-white/10 flex items-center justify-center text-[10px] text-cyan-100/50 shrink-0">
+                          Teks
+                        </div>
+                      )}
+                      <div className="min-w-0">
+                        <div className="font-semibold text-sm text-white truncate">{sp.name}</div>
+                        {sp.subtitle && <div className="text-xs text-cyan-100/65 truncate">{sp.subtitle}</div>}
                       </div>
-                    ) : (
-                      <div className="w-14 h-10 rounded-lg bg-[#042430] border border-white/10 flex items-center justify-center text-[10px] text-cyan-100/50 shrink-0">
-                        Teks
-                      </div>
-                    )}
-                    <div className="min-w-0">
-                      <div className="font-semibold text-sm text-white truncate">{sp.name}</div>
-                      {sp.subtitle && <div className="text-xs text-cyan-100/65 truncate">{sp.subtitle}</div>}
                     </div>
-                  </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <label
-                      title={sp.logoUrl ? `Ganti logo ${sp.name}` : `Upload logo ${sp.name}`}
-                      className="min-h-[38px] px-2.5 rounded-lg bg-[#042430] border border-cyan-400/20 hover:border-[#6FF3F0] text-xs font-medium text-cyan-100 inline-flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <ImagePlus className="w-3.5 h-3.5 text-[#6FF3F0]" />
-                      <span className="hidden sm:inline">{sp.logoUrl ? 'Ganti Logo' : 'Logo'}</span>
-                      <input
-                        type="file"
-                        accept="image/*"
-                        aria-label={`Upload logo ${sp.name}`}
-                        onChange={(e) => {
-                          const file = e.target.files?.[0];
-                          e.target.value = '';
-                          if (file) updateSponsorLogo(sp.id, file);
-                        }}
-                        className="sr-only"
-                      />
-                    </label>
-                    {sp.logoUrl && (
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <label
+                        title={sp.logoUrl ? `Ganti logo ${sp.name}` : `Upload logo ${sp.name}`}
+                        className="min-h-[38px] px-2.5 rounded-lg bg-[#042430] border border-cyan-400/20 hover:border-[#6FF3F0] text-xs font-medium text-cyan-100 inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <ImagePlus className="w-3.5 h-3.5 text-[#6FF3F0]" />
+                        <span className="hidden sm:inline">{sp.logoUrl ? 'Ganti Logo' : 'Logo'}</span>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          aria-label={`Upload logo ${sp.name}`}
+                          onChange={(e) => {
+                            const file = e.target.files?.[0];
+                            e.target.value = '';
+                            if (file) updateSponsorLogo(sp.id, file);
+                          }}
+                          className="sr-only"
+                        />
+                      </label>
+                      {sp.logoUrl && (
+                        <button
+                          type="button"
+                          aria-label={`Hapus logo ${sp.name}`}
+                          title="Hapus foto logo (kembali ke teks)"
+                          onClick={() => updateSponsorLogo(sp.id, null)}
+                          className="min-h-[38px] px-2 rounded-lg bg-[#042430] border border-white/10 text-xs text-amber-200 hover:bg-amber-950/30 cursor-pointer"
+                        >
+                          Teks Saja
+                        </button>
+                      )}
                       <button
                         type="button"
-                        aria-label={`Hapus logo ${sp.name}`}
-                        title="Hapus foto logo (kembali ke teks)"
-                        onClick={() => updateSponsorLogo(sp.id, null)}
-                        className="min-h-[38px] px-2 rounded-lg bg-[#042430] border border-white/10 text-xs text-amber-200 hover:bg-amber-950/30 cursor-pointer"
+                        aria-label={`Hapus sponsor ${sp.name}`}
+                        onClick={() => removeSponsor(sp.id)}
+                        className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg text-red-300 hover:bg-red-950/40 cursor-pointer"
                       >
-                        Teks Saja
+                        <Trash2 className="w-4 h-4" />
                       </button>
-                    )}
-                    <button
-                      type="button"
-                      aria-label={`Hapus sponsor ${sp.name}`}
-                      onClick={() => removeSponsor(sp.id)}
-                      className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg text-red-300 hover:bg-red-950/40 cursor-pointer"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
+                    </div>
                   </div>
+                  {sp.logoUrl && (
+                    <div className="flex flex-wrap items-center gap-2 pl-0 sm:pl-[76px]">
+                      <span className="text-[11px] font-medium text-cyan-100/70">Zoom Logo:</span>
+                      <button
+                        type="button"
+                        aria-label={`Perkecil zoom logo ${sp.name}`}
+                        onClick={() => updateSponsorLogoZoom(sp.id, activeZoom - 0.25)}
+                        className="w-7 h-7 rounded-md bg-[#042430] border border-white/10 hover:border-[#6FF3F0]/50 flex items-center justify-center text-cyan-100 cursor-pointer"
+                      >
+                        <ZoomOut className="w-3.5 h-3.5" />
+                      </button>
+                      <input
+                        type="range"
+                        aria-label={`Zoom level logo ${sp.name}`}
+                        min={1}
+                        max={3}
+                        step={0.25}
+                        value={activeZoom}
+                        onChange={(e) => {
+                          const val = normalizeSponsorLogoZoom(Number(e.target.value));
+                          setSponsorZoomDrafts((prev) => ({ ...prev, [sp.id]: val }));
+                        }}
+                        onPointerUp={(e) =>
+                          updateSponsorLogoZoom(sp.id, Number((e.target as HTMLInputElement).value))
+                        }
+                        onKeyUp={(e) =>
+                          updateSponsorLogoZoom(sp.id, Number((e.target as HTMLInputElement).value))
+                        }
+                        className="w-28 sm:w-36 accent-[#6FF3F0] cursor-pointer"
+                      />
+                      <button
+                        type="button"
+                        aria-label={`Perbesar zoom logo ${sp.name}`}
+                        onClick={() => updateSponsorLogoZoom(sp.id, activeZoom + 0.25)}
+                        className="w-7 h-7 rounded-md bg-[#042430] border border-white/10 hover:border-[#6FF3F0]/50 flex items-center justify-center text-cyan-100 cursor-pointer"
+                      >
+                        <ZoomIn className="w-3.5 h-3.5" />
+                      </button>
+                      <span className="text-[11px] font-bold text-[#6FF3F0] tabular-nums min-w-[34px]">
+                        {activeZoom}x
+                      </span>
+                      {activeZoom > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => updateSponsorLogoZoom(sp.id, 1)}
+                          className="text-[11px] text-cyan-100/65 hover:text-white underline cursor-pointer"
+                        >
+                          Reset
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
-              ))}
+                );
+              })}
             </div>
           </div>
 
