@@ -1,15 +1,20 @@
 import React from 'react';
-import { CalendarDays, MapPin, Tv, Trophy, Users } from 'lucide-react';
+import { CalendarDays, MapPin, Trophy } from 'lucide-react';
 import { formatPointDisplay, getCompletedSetSummary, getEffectiveMatchRules } from '../lib/padelScoring';
 import type { Category, Match, Team, Tournament } from '../lib/types';
+import { QuickMenuGrid, type QuickMenuTab } from './QuickMenuGrid';
 
 interface HeroSectionProps {
   tournament: Tournament;
   categories: Category[];
   teams: Team[];
   matches: Match[];
-  onNavigateTab: (tab: 'live' | 'schedule' | 'pools' | 'bracket' | 'participants' | 'tv') => void;
+  isAdmin: boolean;
+  isStaff: boolean;
+  needsAdminBootstrap: boolean;
+  onNavigateTab: (tab: QuickMenuTab) => void;
   onSelectCategory: (catId: string) => void;
+  onOpenAuth: () => void;
 }
 
 export const HeroSection: React.FC<HeroSectionProps> = ({
@@ -17,8 +22,12 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
   categories,
   teams,
   matches,
+  isAdmin,
+  isStaff,
+  needsAdminBootstrap,
   onNavigateTab,
   onSelectCategory,
+  onOpenAuth,
 }) => {
   const liveMatches = matches.filter((m) => m.status === 'live');
   const upcomingMatches = matches
@@ -42,7 +51,21 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
     tournament.posterUrl || '/assets/aistudio/IMG-20261228-WA0007_a5eb5ad2.jpg';
 
   return (
-    <div className="space-y-8">
+    <div className="space-y-4 sm:space-y-6 lg:space-y-8">
+      {/* Mobile / Tablet: Gojek/Grab-style Quick Menu Grid positioned above Hero Flyer */}
+      <div className="lg:hidden">
+        <QuickMenuGrid
+          testId="quick-menu-mobile"
+          liveCount={liveMatches.length}
+          teamCount={teams.length}
+          isAdmin={isAdmin}
+          isStaff={isStaff}
+          needsAdminBootstrap={needsAdminBootstrap}
+          onNavigateTab={onNavigateTab}
+          onOpenAuth={onOpenAuth}
+        />
+      </div>
+
       {/* Flyer-Centered Poster Hero Banner */}
       <section className="relative overflow-hidden rounded-3xl border border-[#6FF3F0]/30 bg-[#031d27]">
         {/* Full-bleed atmospheric flyer backdrop */}
@@ -58,8 +81,8 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
           className="pointer-events-none absolute inset-0 bg-gradient-to-br from-[#02161f]/90 via-[#042836]/75 to-[#063A4E]/80"
         />
 
-        <div className="relative grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8 p-4 sm:p-6 lg:p-8 items-center">
-          {/* Primary Hero Visual: Official Tournament Flyer (shown first on mobile & hero stage on desktop) */}
+        <div className="relative grid grid-cols-1 lg:grid-cols-12 gap-5 lg:gap-8 p-4 sm:p-6 lg:p-8 items-center">
+          {/* Primary Hero Visual: Official Tournament Flyer */}
           <div className="lg:col-span-5 flex items-center justify-center order-1">
             <div className="relative w-fit max-w-full rounded-2xl overflow-hidden border border-[#6FF3F0]/45 bg-[#02141c] shadow-[0_0_50px_rgba(111,243,240,0.22)]">
               <img
@@ -71,9 +94,9 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
             </div>
           </div>
 
-          {/* Tournament Summary, Category Quick Jumps & Primary Actions */}
+          {/* Right of Flyer on Desktop: Tournament Summary + Category Quick Jumps + Gojek/Grab Grid Menu */}
           <div className="lg:col-span-7 flex flex-col justify-between space-y-5 order-2">
-            <div className="space-y-4">
+            <div className="space-y-3.5">
               {/* BSC Sunburst Emblem + Tournament Kicker */}
               <div className="flex items-center gap-3.5">
                 <div className="w-12 h-12 rounded-full bg-[#E0A92E] text-[#042836] flex items-center justify-center font-display font-extrabold text-xl tracking-tight shrink-0 ring-4 ring-[#E0A92E]/25">
@@ -86,7 +109,7 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
                 </div>
               </div>
 
-              <h1 className="font-display text-4xl sm:text-5xl lg:text-6xl font-extrabold uppercase tracking-wide text-white leading-[0.98] text-balance">
+              <h1 className="font-display text-4xl sm:text-5xl lg:text-[52px] font-extrabold uppercase tracking-wide text-white leading-[0.98] text-balance">
                 {tournament.name}
               </h1>
 
@@ -102,7 +125,7 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
               </div>
 
               {/* Category quick jump buttons */}
-              <div className="flex flex-wrap gap-2.5 pt-1">
+              <div className="flex flex-wrap gap-2 pt-0.5">
                 {categories.map((cat) => (
                   <button
                     key={cat.id}
@@ -111,7 +134,7 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
                       onSelectCategory(cat.id);
                       onNavigateTab('pools');
                     }}
-                    className={`min-h-[44px] px-4 py-2 rounded-xl bg-[#042430]/85 border text-sm font-semibold transition-colors hover:bg-[#08384a] cursor-pointer whitespace-nowrap shrink-0 ${tierAccent(cat.tier)}`}
+                    className={`min-h-[40px] px-3.5 py-1.5 rounded-xl bg-[#042430]/85 border text-xs sm:text-sm font-semibold transition-colors hover:bg-[#08384a] cursor-pointer whitespace-nowrap shrink-0 ${tierAccent(cat.tier)}`}
                   >
                     {cat.name}
                   </button>
@@ -119,34 +142,18 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
               </div>
             </div>
 
-            <div className="grid grid-cols-2 sm:flex sm:flex-wrap gap-2.5 sm:gap-3 pt-2">
-              <button
-                type="button"
-                onClick={() => onNavigateTab('live')}
-                className="min-h-[48px] px-4 sm:px-6 py-3 rounded-xl bg-[#E0A92E] hover:bg-[#F3C44E] text-[#042836] font-bold text-sm sm:text-base transition-colors cursor-pointer whitespace-nowrap shrink-0 flex items-center justify-center"
-              >
-                Lihat Live ({liveMatches.length})
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  onSelectCategory('all');
-                  onNavigateTab('participants');
-                }}
-                className="min-h-[48px] px-4 sm:px-5 py-3 rounded-xl bg-[#042430]/90 hover:bg-[#083b4d] border border-white/20 text-white font-semibold text-sm sm:text-base inline-flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-              >
-                <Users className="w-4 h-4 text-[#E0A92E]" />
-                <span>Daftar Peserta ({teams.length})</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => onNavigateTab('tv')}
-                className="col-span-2 sm:col-span-1 min-h-[48px] px-4 sm:px-5 py-3 rounded-xl bg-[#042430]/90 hover:bg-[#083b4d] border border-[#6FF3F0]/35 text-[#6FF3F0] font-semibold text-sm sm:text-base inline-flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-              >
-                <Tv className="w-4 h-4" />
-                <span>Mode TV</span>
-              </button>
-            </div>
+            {/* Desktop: Gojek/Grab-style Quick Menu Grid right beside the Flyer */}
+            <QuickMenuGrid
+              testId="quick-menu-desktop"
+              className="hidden lg:block"
+              liveCount={liveMatches.length}
+              teamCount={teams.length}
+              isAdmin={isAdmin}
+              isStaff={isStaff}
+              needsAdminBootstrap={needsAdminBootstrap}
+              onNavigateTab={onNavigateTab}
+              onOpenAuth={onOpenAuth}
+            />
           </div>
         </div>
       </section>

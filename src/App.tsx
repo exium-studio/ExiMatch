@@ -2,17 +2,12 @@ import { useCallback, useEffect, useState } from 'react';
 import { io, type Socket } from 'socket.io-client';
 import {
   Calendar,
-  Dices,
   GitBranch,
   Home,
   LayoutGrid,
   LogIn,
   LogOut,
   Radio,
-  Settings,
-  Shield,
-  Tv,
-  Users,
 } from 'lucide-react';
 import { AdminConsole } from './components/AdminConsole';
 import { AuthModal } from './components/AuthModal';
@@ -269,62 +264,6 @@ export default function App() {
         <SponsorTicker sponsors={state.tournament.sponsors ?? []} />
       </div>
 
-      {/* Secondary Staff / Mode Workspace Toolbar (below header fold per Top Bar Contract) */}
-      <div className="max-w-7xl w-full mx-auto px-4 sm:px-6 pt-4">
-        <div className="flex flex-wrap items-center justify-between gap-2 pb-2">
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setActiveTab('tv')}
-              className="min-h-[40px] px-3.5 rounded-xl bg-[#063A4E]/90 border border-white/15 text-xs font-semibold text-cyan-100 hover:text-white inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-            >
-              <Tv className="w-3.5 h-3.5 text-[#6FF3F0]" />
-              <span>Mode TV</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('draw')}
-              className={`min-h-[40px] px-3.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
-                activeTab === 'draw'
-                  ? 'bg-[#E0A92E] text-[#042836] border-[#E0A92E]'
-                  : 'bg-[#063A4E]/90 border-white/15 text-cyan-100 hover:text-white'
-              }`}
-            >
-              <Dices className="w-3.5 h-3.5" />
-              <span>Roulette Pool</span>
-            </button>
-            {isStaff && (
-              <button
-                type="button"
-                onClick={() => setActiveTab('referee')}
-                className={`min-h-[40px] px-3.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
-                  activeTab === 'referee'
-                    ? 'bg-[#6FF3F0] text-[#042836] border-[#6FF3F0]'
-                    : 'bg-[#063A4E]/90 border-[#6FF3F0]/35 text-[#6FF3F0]'
-                }`}
-              >
-                <Shield className="w-3.5 h-3.5" />
-                <span>Layar Wasit</span>
-              </button>
-            )}
-            {isAdmin && (
-              <button
-                type="button"
-                onClick={() => setActiveTab('admin')}
-                className={`min-h-[40px] px-3.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
-                  activeTab === 'admin'
-                    ? 'bg-[#E0A92E] text-[#042836] border-[#E0A92E]'
-                    : 'bg-[#063A4E]/90 border-[#E0A92E]/40 text-[#E0A92E]'
-                }`}
-              >
-                <Settings className="w-3.5 h-3.5" />
-                <span>Panel Admin</span>
-              </button>
-            )}
-          </div>
-        </div>
-      </div>
-
       {/* Main Content */}
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-4">
         {activeTab === 'home' && (
@@ -333,8 +272,12 @@ export default function App() {
             categories={state.categories}
             teams={state.teams}
             matches={state.matches}
+            isAdmin={isAdmin}
+            isStaff={isStaff}
+            needsAdminBootstrap={needsAdminBootstrap}
             onNavigateTab={(t) => setActiveTab(t)}
             onSelectCategory={(id) => setSelectedCategoryId(id)}
+            onOpenAuth={() => setAuthModalOpen(true)}
           />
         )}
 
@@ -400,13 +343,12 @@ export default function App() {
         />
 
         <div className="relative grid grid-cols-[1fr_78px_1fr] items-center h-16 px-1.5">
-          {/* Left 3 tabs */}
-          <div className="grid grid-cols-3 h-full items-center gap-0.5">
+          {/* Left 2 tabs */}
+          <div className="grid grid-cols-2 h-full items-center gap-0.5">
             {(
               [
                 ['home', 'Beranda', Home],
                 ['schedule', 'Jadwal', Calendar],
-                ['participants', 'Peserta', Users],
               ] as Array<[AppTab, string, typeof Home]>
             ).map(([tab, label, Icon]) => {
               const active = activeTab === tab;
