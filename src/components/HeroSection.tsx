@@ -39,7 +39,7 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
   };
 
   const posterSrc =
-    tournament.posterUrl || '/assets/aistudio/IMG-20261227-WA0011_0bc2698f.jpg';
+    tournament.posterUrl || '/assets/aistudio/IMG-20261228-WA0007_a5eb5ad2.jpg';
 
   return (
     <div className="space-y-8">

@@ -15,8 +15,8 @@ export function createInitialSeedData(): {
     name: 'Padel Open 2027 Bani Sarbini Cup',
     dateLabel: '2 Januari 2027',
     venue: 'XTEAM Padel Court',
-    logoUrl: '/assets/aistudio/IMG-20261227-WA0011_0bc2698f.jpg',
-    posterUrl: '/assets/aistudio/IMG-20261227-WA0011_0bc2698f.jpg',
+    logoUrl: '/assets/aistudio/IMG-20261228-WA0007_a5eb5ad2.jpg',
+    posterUrl: '/assets/aistudio/IMG-20261228-WA0007_a5eb5ad2.jpg',
     courtCount: 4,
     sponsors: [
       { id: 'sp_1', name: 'Kayi Glamping', subtitle: 'Hospitality Partner' },

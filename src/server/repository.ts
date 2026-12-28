@@ -341,6 +341,17 @@ export class PostgresRepository implements TournamentRepository {
       for (const log of seed.auditLogs) {
         await this.addAuditLog(log);
       }
+    } else {
+      await this.pool.query(
+        `UPDATE tournaments
+         SET poster_url = $1,
+             logo_url = CASE WHEN logo_url = $2 THEN $1 ELSE logo_url END
+         WHERE poster_url = $2`,
+        [
+          '/assets/aistudio/IMG-20261228-WA0007_a5eb5ad2.jpg',
+          '/assets/aistudio/IMG-20261227-WA0011_0bc2698f.jpg',
+        ]
+      );
     }
   }
 

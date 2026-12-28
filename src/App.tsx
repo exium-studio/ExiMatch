@@ -167,7 +167,7 @@ export default function App() {
   const liveMatchCount = state.matches.filter((m) => m.status === 'live').length;
 
   return (
-    <div className="min-h-screen poster-arena-bg text-white flex flex-col pb-24 md:pb-8">
+    <div className="min-h-screen poster-arena-bg text-white flex flex-col pb-28 md:pb-8">
       {/* Sticky Top Shell: Top Navbar + Sponsor Running Marquee */}
       <div className="sticky top-0 z-40">
         {/* Top Bar Contract: Brand Wordmark — Nav Links — Primary Action */}
@@ -387,15 +387,21 @@ export default function App() {
         )}
       </main>
 
-      {/* Mobile Bottom Navigation Bar with centered floating circular Live button */}
+      {/* Mobile Liquid Glass Floating Dock with centered Live Orb */}
       <nav
         aria-label="Navigasi utama ponsel"
         data-testid="mobile-bottom-nav"
-        className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-[#031F2B]/95 backdrop-blur-md border-t border-white/15 pb-[env(safe-area-inset-bottom)]"
+        className="md:hidden fixed bottom-3 left-3 right-3 z-40 rounded-[28px] liquid-glass-bar pb-[env(safe-area-inset-bottom)]"
       >
-        <div className="grid grid-cols-[1fr_76px_1fr] items-center h-16 px-1">
+        {/* Top curved glass sheen */}
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-6 top-0 h-px bg-gradient-to-r from-transparent via-white/70 to-transparent"
+        />
+
+        <div className="relative grid grid-cols-[1fr_78px_1fr] items-center h-16 px-1.5">
           {/* Left 3 tabs */}
-          <div className="grid grid-cols-3 h-full">
+          <div className="grid grid-cols-3 h-full items-center gap-0.5">
             {(
               [
                 ['home', 'Beranda', Home],
@@ -409,47 +415,56 @@ export default function App() {
                   key={tab}
                   type="button"
                   onClick={() => setActiveTab(tab)}
-                  className={`flex flex-col items-center justify-center min-h-[48px] text-[10px] font-medium transition-colors cursor-pointer ${
-                    active ? 'text-[#E0A92E]' : 'text-cyan-100/75 hover:text-white'
+                  className={`flex flex-col items-center justify-center min-h-[48px] rounded-2xl text-[10px] font-medium transition-all cursor-pointer ${
+                    active
+                      ? 'liquid-glass-pill text-[#E0A92E] font-semibold'
+                      : 'text-cyan-50/80 hover:text-white'
                   }`}
                 >
-                  <Icon className="w-5 h-5 mb-0.5" />
+                  <Icon className="w-5 h-5 mb-0.5 drop-shadow-sm" />
                   <span>{label}</span>
                 </button>
               );
             })}
           </div>
 
-          {/* Center standalone big circular LIVE button */}
+          {/* Center standalone big Liquid Glass LIVE orb */}
           <div className="relative flex items-center justify-center h-full">
             <button
               type="button"
               data-testid="mobile-nav-live-circle"
               aria-label={liveMatchCount > 0 ? `Live (${liveMatchCount} pertandingan aktif)` : 'Live'}
               onClick={() => setActiveTab('live')}
-              className={`relative -mt-6 w-[66px] h-[66px] rounded-full flex flex-col items-center justify-center transition-all ring-4 ring-[#031F2B] cursor-pointer ${
+              className={`relative -mt-6 w-[66px] h-[66px] rounded-full flex flex-col items-center justify-center transition-all ring-4 ring-[#031F2B]/40 cursor-pointer overflow-hidden ${
                 activeTab === 'live'
-                  ? 'bg-[#E0A92E] text-[#042836] border-2 border-[#FFF1C2] shadow-[0_0_24px_rgba(224,169,46,0.55)]'
-                  : 'bg-gradient-to-b from-[#0D6780] to-[#053546] text-white border-2 border-[#6FF3F0]/80 shadow-[0_6px_22px_rgba(0,0,0,0.55),0_0_16px_rgba(111,243,240,0.25)]'
+                  ? 'liquid-glass-orb-active text-[#042836]'
+                  : 'liquid-glass-orb text-white'
               }`}
             >
+              {/* Specular top liquid highlight arc */}
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute top-1 left-2.5 right-2.5 h-4 rounded-full bg-gradient-to-b from-white/50 to-transparent"
+              />
               {liveMatchCount > 0 && (
                 <span
                   aria-hidden="true"
-                  className={`absolute top-1.5 right-2 w-2.5 h-2.5 rounded-full animate-live-blink ${
-                    activeTab === 'live' ? 'bg-[#042836]' : 'bg-[#6FF3F0]'
+                  className={`absolute top-2 right-2.5 w-2.5 h-2.5 rounded-full animate-live-blink ${
+                    activeTab === 'live'
+                      ? 'bg-[#042836]'
+                      : 'bg-[#6FF3F0] shadow-[0_0_8px_#6FF3F0]'
                   }`}
                 />
               )}
-              <Radio className="w-6 h-6" />
-              <span className="text-[10px] font-extrabold uppercase tracking-wider leading-none mt-0.5">
+              <Radio className="relative w-6 h-6 drop-shadow-sm" />
+              <span className="relative text-[10px] font-extrabold uppercase tracking-wider leading-none mt-0.5">
                 Live
               </span>
             </button>
           </div>
 
           {/* Right 2 tabs */}
-          <div className="grid grid-cols-2 h-full">
+          <div className="grid grid-cols-2 h-full items-center gap-0.5">
             {(
               [
                 ['pools', 'Pool', LayoutGrid],
@@ -462,11 +477,13 @@ export default function App() {
                   key={tab}
                   type="button"
                   onClick={() => setActiveTab(tab)}
-                  className={`flex flex-col items-center justify-center min-h-[48px] text-[10px] font-medium transition-colors cursor-pointer ${
-                    active ? 'text-[#E0A92E]' : 'text-cyan-100/75 hover:text-white'
+                  className={`flex flex-col items-center justify-center min-h-[48px] rounded-2xl text-[10px] font-medium transition-all cursor-pointer ${
+                    active
+                      ? 'liquid-glass-pill text-[#E0A92E] font-semibold'
+                      : 'text-cyan-50/80 hover:text-white'
                   }`}
                 >
-                  <Icon className="w-5 h-5 mb-0.5" />
+                  <Icon className="w-5 h-5 mb-0.5 drop-shadow-sm" />
                   <span>{label}</span>
                 </button>
               );
