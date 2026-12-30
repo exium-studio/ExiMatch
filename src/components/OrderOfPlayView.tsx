@@ -410,7 +410,7 @@ export const OrderOfPlayView: React.FC<OrderOfPlayViewProps> = ({
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
         <div
           data-testid="oop-court-rail"
-          className="relative flex items-center rounded-2xl bg-[#031d27]/85 border border-cyan-400/20 p-1 min-w-0 max-w-full md:w-auto"
+          className="relative flex items-center rounded-2xl bg-[#031d27]/85 border border-cyan-400/20 p-1 min-w-0 max-w-full md:flex-1"
         >
           {railCanLeft && (
             <>
@@ -434,7 +434,7 @@ export const OrderOfPlayView: React.FC<OrderOfPlayViewProps> = ({
             onScroll={syncRailScroll}
             className="flex-1 min-w-0 overflow-x-auto no-scrollbar scroll-smooth snap-x snap-mandatory touch-pan-x"
           >
-            <div ref={courtInnerRef} className="relative inline-flex items-center gap-1 min-w-max">
+            <div ref={courtInnerRef} className="relative inline-flex items-center justify-center gap-1 min-w-full w-max">
               <span
                 ref={courtHighlightRef}
                 data-testid="oop-court-highlight"
@@ -453,7 +453,9 @@ export const OrderOfPlayView: React.FC<OrderOfPlayViewProps> = ({
                     type="button"
                     aria-pressed={active}
                     onClick={() => setSelectedCourt(num)}
-                    className={`relative z-10 min-h-[42px] px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold transition-colors duration-200 whitespace-nowrap shrink-0 snap-start cursor-pointer ${
+                    className={`relative z-10 min-h-[42px] px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold transition-colors duration-200 whitespace-nowrap shrink-0 snap-start text-center cursor-pointer ${
+                      courtNumbers.length <= 6 ? 'md:flex-1' : ''
+                    } ${
                       active ? 'text-[#042836]' : 'text-cyan-100/80 hover:text-white'
                     }`}
                   >
