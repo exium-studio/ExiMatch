@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -14,6 +14,7 @@ import {
   getCompletedSetSummary,
   getEffectiveMatchRules,
   scorePoint,
+  setFirstServer,
 } from '../lib/padelScoring';
 import type { Category, Match, PointEvent, Team, UserPublic } from '../lib/types';
 import { apiRequest } from '../utils/api';
@@ -31,6 +32,10 @@ function getQueueKey(matchId: string) {
   return `bsc_offline_queue_${matchId}`;
 }
 
+function getFirstServerKey(matchId: string) {
+  return `bsc_offline_first_server_${matchId}`;
+}
+
 export const RefereeConsole: React.FC<RefereeConsoleProps> = ({
   currentUser,
   categories,
@@ -40,10 +45,12 @@ export const RefereeConsole: React.FC<RefereeConsoleProps> = ({
   onStateRefresh,
 }) => {
   const [selectedMatchId, setSelectedMatchId] = useState<string>('');
+  const didAutoSelectRef = useRef(false);
   const [isOnline, setIsOnline] = useState<boolean>(
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
   const [offlineQueue, setOfflineQueue] = useState<PointEvent[]>([]);
+  const [pendingFirstServer, setPendingFirstServer] = useState<'A' | 'B' | null>(null);
   const [showFinishModal, setShowFinishModal] = useState(false);
   const [showWoModal, setShowWoModal] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -61,18 +68,43 @@ export const RefereeConsole: React.FC<RefereeConsoleProps> = ({
     return m;
   }, [categories]);
 
-  const availableMatches = useMemo(() => {
+  const eligibleMatches = useMemo(() => {
     return matches.filter((m) => {
       if (m.isBye || !m.teamAId || !m.teamBId) return false;
       if (currentUser.role === 'referee' && m.assignedRefereeId && m.assignedRefereeId !== currentUser.id) {
         return false;
       }
-      return m.status !== 'finished';
+      return true;
     });
   }, [matches, currentUser]);
 
-  const activeMatch =
-    matches.find((m) => m.id === selectedMatchId) ?? availableMatches[0] ?? null;
+  const availableMatches = useMemo(
+    () => eligibleMatches.filter((m) => m.status !== 'finished'),
+    [eligibleMatches]
+  );
+
+  const finishedMatches = useMemo(
+    () => eligibleMatches.filter((m) => m.status === 'finished'),
+    [eligibleMatches]
+  );
+
+  // Pin initial match strictly once on first load so match/game updates NEVER switch the screen automatically
+  useEffect(() => {
+    if (didAutoSelectRef.current) return;
+    if (availableMatches.length > 0) {
+      const claimedByMe = availableMatches.find((m) => m.lockedByUserId === currentUser.id);
+      setSelectedMatchId((claimedByMe ?? availableMatches[0]).id);
+      didAutoSelectRef.current = true;
+    } else if (finishedMatches.length > 0) {
+      setSelectedMatchId(finishedMatches[0].id);
+      didAutoSelectRef.current = true;
+    }
+  }, [availableMatches, finishedMatches, currentUser.id]);
+
+  const activeMatch = useMemo(
+    () => (selectedMatchId ? matches.find((m) => m.id === selectedMatchId) ?? null : null),
+    [matches, selectedMatchId]
+  );
 
   const activeCategory = activeMatch ? catMap.get(activeMatch.categoryId) : undefined;
   const activeRules = getEffectiveMatchRules(activeCategory, activeMatch);
@@ -93,29 +125,45 @@ export const RefereeConsole: React.FC<RefereeConsoleProps> = ({
   useEffect(() => {
     if (!activeMatch) {
       setOfflineQueue([]);
+      setPendingFirstServer(null);
       return;
     }
     try {
       const raw = localStorage.getItem(getQueueKey(activeMatch.id));
       setOfflineQueue(raw ? (JSON.parse(raw) as PointEvent[]) : []);
+      const fsRaw = localStorage.getItem(getFirstServerKey(activeMatch.id));
+      setPendingFirstServer(fsRaw === 'A' || fsRaw === 'B' ? fsRaw : null);
     } catch {
       setOfflineQueue([]);
+      setPendingFirstServer(null);
     }
   }, [activeMatch?.id]);
 
   // Auto-flush offline queue when connection returns
   useEffect(() => {
-    if (!activeMatch || !isOnline || offlineQueue.length === 0) return;
+    if (!activeMatch || !isOnline || (offlineQueue.length === 0 && !pendingFirstServer)) return;
     let cancelled = false;
     (async () => {
       try {
-        await apiRequest(`/api/matches/${activeMatch.id}/sync-points`, {
-          method: 'POST',
-          body: JSON.stringify({ events: offlineQueue }),
-        });
+        if (offlineQueue.length > 0) {
+          await apiRequest(`/api/matches/${activeMatch.id}/sync-points`, {
+            method: 'POST',
+            body: JSON.stringify({
+              events: offlineQueue,
+              ...(pendingFirstServer ? { firstServer: pendingFirstServer } : {}),
+            }),
+          });
+        } else if (pendingFirstServer) {
+          await apiRequest(`/api/matches/${activeMatch.id}/first-server`, {
+            method: 'POST',
+            body: JSON.stringify({ firstServer: pendingFirstServer }),
+          });
+        }
         if (!cancelled) {
           localStorage.removeItem(getQueueKey(activeMatch.id));
+          localStorage.removeItem(getFirstServerKey(activeMatch.id));
           setOfflineQueue([]);
+          setPendingFirstServer(null);
           onStateRefresh();
         }
       } catch {
@@ -125,7 +173,7 @@ export const RefereeConsole: React.FC<RefereeConsoleProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [isOnline, socketConnected, activeMatch?.id, offlineQueue.length]);
+  }, [isOnline, socketConnected, activeMatch?.id, offlineQueue.length, pendingFirstServer]);
 
   // Compute effective display score state (server state + any unsynced offline events)
   const effectiveScoreState = useMemo(() => {
@@ -134,8 +182,13 @@ export const RefereeConsole: React.FC<RefereeConsoleProps> = ({
     for (const evt of offlineQueue) {
       st = scorePoint(st, evt.team, activeRules, evt.id);
     }
+    if (pendingFirstServer) {
+      st = setFirstServer(st, pendingFirstServer, activeRules);
+    }
     return st;
-  }, [activeMatch, offlineQueue, activeRules]);
+  }, [activeMatch, offlineQueue, pendingFirstServer, activeRules]);
+
+  const isFinishedMatch = activeMatch?.status === 'finished';
 
   const isLockedByOther =
     Boolean(activeMatch?.lockedByUserId) &&
@@ -144,6 +197,8 @@ export const RefereeConsole: React.FC<RefereeConsoleProps> = ({
   const hasControl =
     Boolean(activeMatch) &&
     (!activeMatch?.lockedByUserId || activeMatch?.lockedByUserId === currentUser.id);
+
+  const canScore = hasControl && !isFinishedMatch;
 
   async function handleClaim(force = false) {
     if (!activeMatch) return;
@@ -176,8 +231,38 @@ export const RefereeConsole: React.FC<RefereeConsoleProps> = ({
     }
   }
 
+  async function handleSetFirstServer(firstServer: 'A' | 'B') {
+    if (!activeMatch || isFinishedMatch || effectiveScoreState?.isFinished) return;
+    setError(null);
+    if (!isOnline) {
+      setPendingFirstServer(firstServer);
+      localStorage.setItem(getFirstServerKey(activeMatch.id), firstServer);
+      return;
+    }
+    setBusy(true);
+    try {
+      await apiRequest(`/api/matches/${activeMatch.id}/first-server`, {
+        method: 'POST',
+        body: JSON.stringify({ firstServer }),
+      });
+      localStorage.removeItem(getFirstServerKey(activeMatch.id));
+      setPendingFirstServer(null);
+      onStateRefresh();
+    } catch (err) {
+      const status = (err as { status?: number })?.status;
+      if (!status) {
+        setPendingFirstServer(firstServer);
+        localStorage.setItem(getFirstServerKey(activeMatch.id), firstServer);
+      } else {
+        setError(err instanceof Error ? err.message : 'Gagal mengatur pasangan servis pertama.');
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function handlePoint(team: 'A' | 'B') {
-    if (!activeMatch || !effectiveScoreState || effectiveScoreState.isFinished) return;
+    if (!activeMatch || !effectiveScoreState || effectiveScoreState.isFinished || isFinishedMatch) return;
     setError(null);
     const eventId = `pt_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
     const evt: PointEvent = { id: eventId, team, timestamp: Date.now() };
@@ -209,7 +294,7 @@ export const RefereeConsole: React.FC<RefereeConsoleProps> = ({
   }
 
   async function handleUndo() {
-    if (!activeMatch) return;
+    if (!activeMatch || isFinishedMatch) return;
     setError(null);
     if (offlineQueue.length > 0) {
       const nextQueue = offlineQueue.slice(0, -1);
@@ -303,35 +388,69 @@ export const RefereeConsole: React.FC<RefereeConsoleProps> = ({
 
       {/* Match Selector */}
       <div className="poster-card rounded-2xl p-4 space-y-2">
-        <label htmlFor="ref-match-select" className="block text-xs font-semibold uppercase tracking-wider text-cyan-100/75">
-          Pilih Pertandingan Lapangan
-        </label>
-        {availableMatches.length === 0 ? (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <label htmlFor="ref-match-select" className="block text-xs font-semibold uppercase tracking-wider text-cyan-100/75">
+            Pilih Pertandingan Lapangan (Pindah Manual)
+          </label>
+          <span className="text-[11px] text-cyan-100/60">
+            Pertandingan tidak akan berganti otomatis saat game atau match selesai
+          </span>
+        </div>
+        {eligibleMatches.length === 0 ? (
           <p className="text-sm text-cyan-100/70 py-2">
             Semua pertandingan aktif telah selesai atau belum dijadwalkan.
           </p>
         ) : (
-          <select
-            id="ref-match-select"
-            value={activeMatch?.id ?? ''}
-            onChange={(e) => {
-              setSelectedMatchId(e.target.value);
-              setError(null);
-            }}
-            className="w-full min-h-[48px] rounded-xl bg-[#042430] border border-cyan-400/30 px-3.5 text-sm text-white"
-          >
-            {availableMatches.map((m) => {
-              const c = catMap.get(m.categoryId);
-              const teamAName = (m.teamAId && teamMap.get(m.teamAId)?.name) || m.teamALabel || 'Tim A';
-              const teamBName = (m.teamBId && teamMap.get(m.teamBId)?.name) || m.teamBLabel || 'Tim B';
-              return (
-                <option key={m.id} value={m.id}>
-                  Lap. {m.courtNumber ?? '-'} · {c?.name} · {teamAName} vs {teamBName}{' '}
-                  {m.lockedByName ? `[Dipegang: ${m.lockedByName}]` : ''}
-                </option>
-              );
-            })}
-          </select>
+          <>
+            <select
+              id="ref-match-select"
+              value={activeMatch?.id ?? ''}
+              onChange={(e) => {
+                didAutoSelectRef.current = true;
+                setSelectedMatchId(e.target.value);
+                setError(null);
+              }}
+              className="w-full min-h-[48px] rounded-xl bg-[#042430] border border-cyan-400/30 px-3.5 text-sm text-white"
+            >
+              {!activeMatch && (
+                <option value="">-- Pilih Pertandingan --</option>
+              )}
+              {availableMatches.length > 0 && (
+                <optgroup label="Pertandingan Aktif / Terjadwal">
+                  {availableMatches.map((m) => {
+                    const c = catMap.get(m.categoryId);
+                    const teamAName = (m.teamAId && teamMap.get(m.teamAId)?.name) || m.teamALabel || 'Tim A';
+                    const teamBName = (m.teamBId && teamMap.get(m.teamBId)?.name) || m.teamBLabel || 'Tim B';
+                    return (
+                      <option key={m.id} value={m.id}>
+                        Lap. {m.courtNumber ?? '-'} · {c?.name} · {teamAName} vs {teamBName}{' '}
+                        {m.lockedByName ? `[Dipegang: ${m.lockedByName}]` : ''}
+                      </option>
+                    );
+                  })}
+                </optgroup>
+              )}
+              {finishedMatches.length > 0 && (
+                <optgroup label="Sudah Selesai">
+                  {finishedMatches.map((m) => {
+                    const c = catMap.get(m.categoryId);
+                    const teamAName = (m.teamAId && teamMap.get(m.teamAId)?.name) || m.teamALabel || 'Tim A';
+                    const teamBName = (m.teamBId && teamMap.get(m.teamBId)?.name) || m.teamBLabel || 'Tim B';
+                    return (
+                      <option key={m.id} value={m.id}>
+                        [SELESAI] Lap. {m.courtNumber ?? '-'} · {c?.name} · {teamAName} vs {teamBName}
+                      </option>
+                    );
+                  })}
+                </optgroup>
+              )}
+            </select>
+            {availableMatches.length === 0 && (
+              <p className="text-xs text-emerald-300/80 pt-1">
+                Semua pertandingan aktif sudah selesai.
+              </p>
+            )}
+          </>
         )}
       </div>
 
@@ -356,7 +475,12 @@ export const RefereeConsole: React.FC<RefereeConsoleProps> = ({
             </div>
 
             <div className="flex items-center gap-2">
-              {isLockedByOther ? (
+              {isFinishedMatch ? (
+                <span className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500/20 border border-emerald-400/40 px-3 py-2 text-xs font-bold text-emerald-200">
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  <span>Pertandingan Selesai</span>
+                </span>
+              ) : isLockedByOther ? (
                 <>
                   <span className="text-xs text-amber-300 inline-flex items-center gap-1.5">
                     <Lock className="w-3.5 h-3.5" />
@@ -396,13 +520,87 @@ export const RefereeConsole: React.FC<RefereeConsoleProps> = ({
             </div>
           </div>
 
+          {/* Match Finished / Ready-to-Close Banner */}
+          {isFinishedMatch ? (
+            <div className="rounded-xl bg-emerald-500/15 border border-emerald-400/45 px-4 py-3 flex items-center gap-2.5 text-sm font-medium text-emerald-100">
+              <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-300" />
+              <span>
+                Pertandingan selesai (Skor: <strong>{getCompletedSetSummary(effectiveScoreState)}</strong>).
+                Pilih pertandingan berikutnya di daftar atas secara manual jika siap pindah match.
+              </span>
+            </div>
+          ) : effectiveScoreState.isFinished ? (
+            <div className="rounded-xl bg-[#E0A92E]/15 border border-[#E0A92E]/50 px-4 py-3 flex items-center gap-2.5 text-sm font-medium text-[#FCE596]">
+              <CheckCircle2 className="w-4 h-4 shrink-0 text-[#E0A92E]" />
+              <span>
+                Skor set sudah tercapai. Tekan <strong>Tutup &amp; Simpan Pertandingan</strong> untuk menyimpan hasil, lalu pilih match berikutnya secara manual.
+              </span>
+            </div>
+          ) : null}
+
           {/* Side-Switch Banner */}
-          {effectiveScoreState.sideSwitchNeeded && (
+          {effectiveScoreState.sideSwitchNeeded && !isFinishedMatch && (
             <div className="rounded-xl bg-[#6FF3F0]/15 border border-[#6FF3F0]/50 px-4 py-3 flex items-center gap-2.5 text-sm font-semibold text-[#6FF3F0]">
               <AlertTriangle className="w-4 h-4 shrink-0" />
               <span>{effectiveScoreState.sideSwitchMessage}</span>
             </div>
           )}
+
+          {/* First Server Selector */}
+          <div className="rounded-2xl bg-[#042430]/70 border border-white/10 p-3.5 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-bold uppercase tracking-wider text-cyan-100/80">
+                Servis Pertama
+              </span>
+              <span className="text-[11px] text-cyan-100/60">
+                {effectiveScoreState.pointLog.length === 0
+                  ? 'Pilih pasangan yang servis di game pembuka'
+                  : 'Rotasi servis otomatis bergilir setiap selesai game'}
+              </span>
+            </div>
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                disabled={!canScore || effectiveScoreState.isFinished || busy}
+                onClick={() => handleSetFirstServer('A')}
+                aria-pressed={effectiveScoreState.firstServer === 'A'}
+                className={`min-h-[44px] rounded-xl px-3 py-2 text-xs sm:text-sm font-bold border transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 ${
+                  effectiveScoreState.firstServer === 'A'
+                    ? 'bg-[#E0A92E] border-[#F3C44E] text-[#042836] shadow-sm'
+                    : 'bg-white/5 border-white/15 text-cyan-100/85 hover:bg-white/10'
+                }`}
+              >
+                <span
+                  className={`w-2 h-2 rounded-full shrink-0 ${
+                    effectiveScoreState.firstServer === 'A' ? 'bg-[#042836]' : 'bg-[#E0A92E]/75'
+                  }`}
+                />
+                <span className="truncate">
+                  Tim A: {tA?.name ?? activeMatch.teamALabel}
+                </span>
+              </button>
+              <button
+                type="button"
+                disabled={!canScore || effectiveScoreState.isFinished || busy}
+                onClick={() => handleSetFirstServer('B')}
+                aria-pressed={effectiveScoreState.firstServer === 'B'}
+                className={`min-h-[44px] rounded-xl px-3 py-2 text-xs sm:text-sm font-bold border transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 ${
+                  effectiveScoreState.firstServer === 'B'
+                    ? 'bg-[#6FF3F0] border-[#95F7F5] text-[#042836] shadow-sm'
+                    : 'bg-white/5 border-white/15 text-cyan-100/85 hover:bg-white/10'
+                }`}
+              >
+                <span
+                  className={`w-2 h-2 rounded-full shrink-0 ${
+                    effectiveScoreState.firstServer === 'B' ? 'bg-[#042836]' : 'bg-[#6FF3F0]/75'
+                  }`}
+                />
+                <span className="truncate">
+                  Tim B: {tB?.name ?? activeMatch.teamBLabel}
+                </span>
+              </button>
+            </div>
+          </div>
 
           {/* Big Scoreboard Readout */}
           <div className="grid grid-cols-2 gap-4 text-center">
@@ -464,7 +662,7 @@ export const RefereeConsole: React.FC<RefereeConsoleProps> = ({
           <div className="grid grid-cols-2 gap-4">
             <button
               type="button"
-              disabled={!hasControl || effectiveScoreState.isFinished}
+              disabled={!canScore || effectiveScoreState.isFinished}
               onClick={() => handlePoint('A')}
               className="min-h-[96px] rounded-2xl bg-[#E0A92E] hover:bg-[#F3C44E] active:scale-[0.98] text-[#042836] font-display text-2xl sm:text-3xl font-extrabold uppercase tracking-wide transition-transform disabled:opacity-40 cursor-pointer px-3"
             >
@@ -472,7 +670,7 @@ export const RefereeConsole: React.FC<RefereeConsoleProps> = ({
             </button>
             <button
               type="button"
-              disabled={!hasControl || effectiveScoreState.isFinished}
+              disabled={!canScore || effectiveScoreState.isFinished}
               onClick={() => handlePoint('B')}
               className="min-h-[96px] rounded-2xl bg-[#6FF3F0] hover:bg-[#95F7F5] active:scale-[0.98] text-[#042836] font-display text-2xl sm:text-3xl font-extrabold uppercase tracking-wide transition-transform disabled:opacity-40 cursor-pointer px-3"
             >
@@ -485,7 +683,7 @@ export const RefereeConsole: React.FC<RefereeConsoleProps> = ({
             <div className="flex gap-2">
               <button
                 type="button"
-                disabled={!hasControl}
+                disabled={!canScore}
                 onClick={handleUndo}
                 className="min-h-[48px] px-4 rounded-xl bg-white/10 hover:bg-white/15 text-white font-semibold text-sm inline-flex items-center gap-2 disabled:opacity-40 cursor-pointer"
               >
@@ -495,7 +693,7 @@ export const RefereeConsole: React.FC<RefereeConsoleProps> = ({
 
               <button
                 type="button"
-                disabled={!hasControl}
+                disabled={!canScore}
                 onClick={() => setShowWoModal(true)}
                 className="min-h-[48px] px-4 rounded-xl bg-white/10 hover:bg-white/15 text-cyan-100 font-medium text-sm disabled:opacity-40 cursor-pointer"
               >
@@ -505,10 +703,10 @@ export const RefereeConsole: React.FC<RefereeConsoleProps> = ({
 
             <button
               type="button"
-              disabled={!hasControl}
+              disabled={!canScore}
               onClick={() => setShowFinishModal(true)}
               className={`min-h-[48px] px-5 rounded-xl font-bold text-sm inline-flex items-center gap-2 disabled:opacity-40 cursor-pointer ${
-                effectiveScoreState.isFinished
+                effectiveScoreState.isFinished && !isFinishedMatch
                   ? 'bg-emerald-400 text-[#042836]'
                   : 'bg-[#042430] border border-emerald-400/50 text-emerald-300'
               }`}

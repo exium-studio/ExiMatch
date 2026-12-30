@@ -9,6 +9,7 @@ import {
   getTeamGameTotals,
   normalizeScoringRules,
   scorePoint,
+  setFirstServer,
   undoLastPoint,
 } from './padelScoring';
 import { compareCrossPoolStandings, computePoolStandings } from './standings';
@@ -178,6 +179,30 @@ test('Scoring: Undo across game boundary restores exact previous point state', (
   s = undoLastPoint(s, rules);
   assert.equal(s.gameA, 0);
   assert.equal(s.pointA, 3); // 40-0
+});
+
+test('Scoring: setFirstServer updates initial server and preserves alternating rotation', () => {
+  const rules = normalizeScoringRules({ matchFormat: '1_set_6', deuceMode: 'golden_point' });
+  let s = createInitialScoreState('A');
+  assert.equal(s.firstServer, 'A');
+  assert.equal(s.server, 'A');
+
+  // Switch first server to Team B before match starts
+  s = setFirstServer(s, 'B', rules);
+  assert.equal(s.firstServer, 'B');
+  assert.equal(s.server, 'B');
+
+  // Team B serves Game 1 -> after Game 1 finishes, Team A serves Game 2
+  s = winGame(s, 'A', rules);
+  assert.equal(s.gameA, 1);
+  assert.equal(s.gameB, 0);
+  assert.equal(s.server, 'A');
+
+  // Mid-match correction of first server replays pointLog cleanly without losing points
+  s = setFirstServer(s, 'A', rules);
+  assert.equal(s.firstServer, 'A');
+  assert.equal(s.gameA, 1);
+  assert.equal(s.server, 'B');
 });
 
 function makeTeam(id: string, name: string, pool = 'A'): Team {

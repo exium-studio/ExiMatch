@@ -13,6 +13,7 @@ import {
   getEffectiveMatchRules,
   normalizeScoringRules,
   scorePoint,
+  setFirstServer,
   undoLastPoint,
 } from './src/lib/padelScoring';
 import {
@@ -1066,6 +1067,23 @@ async function startServer() {
     return null;
   }
 
+  app.post('/api/matches/:id/first-server', requireRole('admin', 'referee'), async (req: AuthedRequest, res) => {
+    const m = await repo.getMatchById(req.params.id);
+    if (!m) return res.status(404).json({ error: 'Pertandingan tidak ditemukan.' });
+    const deny = await assertScoringAccess(m, req.user!);
+    if (deny) return res.status(409).json({ error: deny });
+
+    const firstServer: 'A' | 'B' = req.body?.firstServer === 'B' ? 'B' : 'A';
+    const cat = await repo.getCategoryById(m.categoryId);
+    if (!cat) return res.status(404).json({ error: 'Kategori tidak ditemukan.' });
+
+    const rules = getEffectiveMatchRules(cat, m);
+    m.scoreState = setFirstServer(m.scoreState, firstServer, rules);
+    await repo.upsertMatch(m);
+    io.emit('match:updated', m);
+    res.json({ match: m });
+  });
+
   app.post('/api/matches/:id/point', requireRole('admin', 'referee'), async (req: AuthedRequest, res) => {
     const m = await repo.getMatchById(req.params.id);
     if (!m) return res.status(404).json({ error: 'Pertandingan tidak ditemukan.' });
@@ -1106,6 +1124,9 @@ async function startServer() {
       if (evt && (evt.team === 'A' || evt.team === 'B') && evt.id) {
         state = scorePoint(state, evt.team, rules, evt.id);
       }
+    }
+    if (req.body?.firstServer === 'A' || req.body?.firstServer === 'B') {
+      state = setFirstServer(state, req.body.firstServer, rules);
     }
     m.status = 'live';
     m.scoreState = state;
@@ -1173,8 +1194,21 @@ async function startServer() {
     const winnerSide =
       m.scoreState.winner ??
       (m.scoreState.gameA >= m.scoreState.gameB ? 'A' : 'B');
+    const shouldCommitCurrentSet =
+      !m.scoreState.isFinished &&
+      (m.scoreState.sets.length === 0 || m.scoreState.gameA > 0 || m.scoreState.gameB > 0);
+    const finalizedSets = shouldCommitCurrentSet
+      ? [...m.scoreState.sets, { a: m.scoreState.gameA, b: m.scoreState.gameB }]
+      : m.scoreState.sets;
     m.status = 'finished';
-    m.scoreState = { ...m.scoreState, isFinished: true, winner: winnerSide };
+    m.scoreState = {
+      ...m.scoreState,
+      sets: finalizedSets,
+      gameA: shouldCommitCurrentSet ? 0 : m.scoreState.gameA,
+      gameB: shouldCommitCurrentSet ? 0 : m.scoreState.gameB,
+      isFinished: true,
+      winner: winnerSide,
+    };
     m.winnerId = winnerSide === 'A' ? m.teamAId : m.teamBId;
     m.lockedByUserId = null;
     m.lockedByName = null;

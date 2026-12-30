@@ -355,6 +355,23 @@ export function undoLastPoint(
   return replayPointLog(trimmed, rawRules, state.firstServer);
 }
 
+export function setFirstServer(
+  state: LiveScoreState,
+  firstServer: 'A' | 'B',
+  rawRules: ScoringRules
+): LiveScoreState {
+  if (state.isFinished || state.isWalkover) {
+    return state;
+  }
+  if (state.firstServer === firstServer && state.pointLog.length === 0 && state.server === firstServer) {
+    return state;
+  }
+  if (state.pointLog.length === 0) {
+    return createInitialScoreState(firstServer);
+  }
+  return replayPointLog(state.pointLog, rawRules, firstServer);
+}
+
 export function applyWalkover(
   winner: 'A' | 'B',
   rawRules: ScoringRules
@@ -422,7 +439,10 @@ export function getCompletedSetSummary(state: LiveScoreState): string {
   const parts = state.sets.map((s) =>
     s.tiebreak ? `${s.a}-${s.b}(${Math.min(s.tiebreak.a, s.tiebreak.b)})` : `${s.a}-${s.b}`
   );
-  if (!state.isFinished && (state.gameA > 0 || state.gameB > 0 || state.sets.length === 0)) {
+  if (
+    (!state.isFinished && (state.gameA > 0 || state.gameB > 0 || state.sets.length === 0)) ||
+    (parts.length === 0 && (state.gameA > 0 || state.gameB > 0))
+  ) {
     parts.push(`${state.gameA}-${state.gameB}`);
   }
   return parts.join(', ');
