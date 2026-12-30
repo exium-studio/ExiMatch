@@ -654,4 +654,93 @@ test('Roulette: computeSuspenseProgress slows down toward end and masks unreveal
   assert.equal(filterAuditLogsDuringSpin(logs, sampleDraw, true).length, 1);
 });
 
+import { buildOrderOfPlay } from './orderOfPlay';
+
+test('Order of Play: interleaves Gold, Silver, Bronze and protects stamina against back-to-back play', () => {
+  const mkCat = (id: string, name: string, tier: 'gold' | 'silver' | 'bronze'): Category => ({
+    id,
+    tournamentId: 't1',
+    name,
+    tier,
+    format: 'group',
+    poolCount: 2,
+    advancePerPool: 2,
+    bestThirdCount: 0,
+    hasThirdPlaceMatch: false,
+    drawMode: 'pair',
+    defaultScoring: normalizeScoringRules({ matchFormat: '1_set_6' }),
+    roundScoringOverrides: {},
+    tieBreakOrder: ['points', 'game_diff', 'games_for', 'head_to_head', 'admin_draw'],
+    manualDrawOrder: {},
+  });
+
+  const cats = [
+    mkCat('cat_g', 'Gold Open', 'gold'),
+    mkCat('cat_s', 'Silver Open', 'silver'),
+    mkCat('cat_b', 'Bronze Open', 'bronze'),
+  ];
+
+  const makePoolTeams = (catId: string, prefix: string): Team[] => [
+    { id: `${prefix}_a1`, categoryId: catId, name: `${prefix} A1`, player1: `${prefix}P1`, player2: `${prefix}P2`, seed: null, pool: 'A', poolPosition: 1 },
+    { id: `${prefix}_a2`, categoryId: catId, name: `${prefix} A2`, player1: `${prefix}P3`, player2: `${prefix}P4`, seed: null, pool: 'A', poolPosition: 2 },
+    { id: `${prefix}_a3`, categoryId: catId, name: `${prefix} A3`, player1: `${prefix}P5`, player2: `${prefix}P6`, seed: null, pool: 'A', poolPosition: 3 },
+    { id: `${prefix}_b1`, categoryId: catId, name: `${prefix} B1`, player1: `${prefix}P7`, player2: `${prefix}P8`, seed: null, pool: 'B', poolPosition: 1 },
+    { id: `${prefix}_b2`, categoryId: catId, name: `${prefix} B2`, player1: `${prefix}P9`, player2: `${prefix}P10`, seed: null, pool: 'B', poolPosition: 2 },
+    { id: `${prefix}_b3`, categoryId: catId, name: `${prefix} B3`, player1: `${prefix}P11`, player2: `${prefix}P12`, seed: null, pool: 'B', poolPosition: 3 },
+  ];
+
+  const gTeams = makePoolTeams('cat_g', 'G');
+  const sTeams = makePoolTeams('cat_s', 'S');
+  const bTeams = makePoolTeams('cat_b', 'B');
+  const allTeams = [...gTeams, ...sTeams, ...bTeams];
+
+  const allMatches: Match[] = [
+    ...generateRoundRobinMatches('cat_g', 'A', gTeams.slice(0, 3), 4),
+    ...generateRoundRobinMatches('cat_g', 'B', gTeams.slice(3), 4),
+    ...generateRoundRobinMatches('cat_s', 'A', sTeams.slice(0, 3), 4),
+    ...generateRoundRobinMatches('cat_s', 'B', sTeams.slice(3), 4),
+    ...generateRoundRobinMatches('cat_b', 'A', bTeams.slice(0, 3), 4),
+    ...generateRoundRobinMatches('cat_b', 'B', bTeams.slice(3), 4),
+  ];
+
+  // Mark 1 Gold match live so those teams cannot immediately appear in Wave 1
+  allMatches[0].status = 'live';
+  allMatches[0].courtNumber = 1;
+
+  const plan = buildOrderOfPlay({
+    matches: allMatches,
+    categories: cats,
+    teams: allTeams,
+    courtCount: 4,
+  });
+
+  assert.ok(plan.liveWave);
+  assert.equal(plan.liveWave.slots.length, 1);
+  assert.ok(plan.upcomingWaves.length >= 3);
+
+  // Wave 1 must interleave categories (Gold, Silver, Bronze all represented — NOT all Gold first)
+  const wave1Cats = new Set(plan.upcomingWaves[0].slots.map((s) => s.match.categoryId));
+  assert.equal(wave1Cats.size, 3, 'Wave 1 should interleave Gold, Silver, and Bronze');
+
+  // No team playing live in Wave 0 should be scheduled back-to-back in Wave 1
+  const liveTeamIds = new Set([allMatches[0].teamAId, allMatches[0].teamBId]);
+  for (const s of plan.upcomingWaves[0].slots) {
+    assert.ok(!liveTeamIds.has(s.match.teamAId));
+    assert.ok(!liveTeamIds.has(s.match.teamBId));
+  }
+
+  // Verify consecutive waves never schedule the same team back-to-back when avoidable
+  assert.equal(plan.backToBackCount, 0);
+  for (let i = 1; i < plan.upcomingWaves.length; i++) {
+    const prevTeams = new Set(
+      plan.upcomingWaves[i - 1].slots.flatMap((s) => [s.match.teamAId, s.match.teamBId].filter(Boolean))
+    );
+    for (const slot of plan.upcomingWaves[i].slots) {
+      assert.ok(!prevTeams.has(slot.match.teamAId));
+      assert.ok(!prevTeams.has(slot.match.teamBId));
+    }
+  }
+});
+
+
 

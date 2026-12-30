@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useState } from 'react';
 import { io, type Socket } from 'socket.io-client';
 import {
-  Calendar,
   GitBranch,
   Home,
   LayoutGrid,
+  ListOrdered,
   LogIn,
   LogOut,
   Radio,
@@ -12,6 +12,7 @@ import {
 import { AdminConsole } from './components/AdminConsole';
 import { AuthModal } from './components/AuthModal';
 import { HeroSection } from './components/HeroSection';
+import { OrderOfPlayView } from './components/OrderOfPlayView';
 import { PublicViews } from './components/PublicViews';
 import { RefereeConsole } from './components/RefereeConsole';
 import { RouletteDrawView } from './components/RouletteDrawView';
@@ -29,6 +30,7 @@ import { apiRequest } from './utils/api';
 type AppTab =
   | 'home'
   | 'live'
+  | 'order_of_play'
   | 'schedule'
   | 'pools'
   | 'bracket'
@@ -38,7 +40,7 @@ type AppTab =
   | 'referee'
   | 'admin';
 
-const SLIDING_NAV_TABS: readonly AppTab[] = ['home', 'schedule', 'pools', 'bracket'];
+const SLIDING_NAV_TABS: readonly AppTab[] = ['home', 'order_of_play', 'pools', 'bracket'];
 
 export default function App() {
   const [state, setState] = useState<TournamentStateSnapshot | null>(null);
@@ -203,7 +205,7 @@ export default function App() {
             {(
               [
                 ['home', 'Beranda', Home],
-                ['schedule', 'Jadwal', Calendar],
+                ['order_of_play', 'Order of Play', ListOrdered],
               ] as Array<[AppTab, string, typeof Home]>
             ).map(([tab, label, Icon]) => {
               const active = activeTab === tab;
@@ -311,6 +313,17 @@ export default function App() {
           />
         )}
 
+        {activeTab === 'order_of_play' && (
+          <OrderOfPlayView
+            categories={state.categories}
+            teams={state.teams}
+            matches={state.matches}
+            courtCount={state.tournament.courtCount}
+            isAdmin={isAdmin}
+            onStateRefresh={fetchState}
+          />
+        )}
+
         {(activeTab === 'live' ||
           activeTab === 'schedule' ||
           activeTab === 'pools' ||
@@ -390,7 +403,7 @@ export default function App() {
             {(
               [
                 ['home', 'Beranda', Home],
-                ['schedule', 'Jadwal', Calendar],
+                ['order_of_play', 'Order of Play', ListOrdered],
               ] as Array<[AppTab, string, typeof Home]>
             ).map(([tab, label, Icon]) => {
               const active = activeTab === tab;
@@ -400,13 +413,13 @@ export default function App() {
                   ref={mobileNav.setItemRef(tab)}
                   type="button"
                   onClick={() => setActiveTab(tab)}
-                  className={`relative z-10 flex flex-col items-center justify-center min-h-[48px] rounded-2xl text-[10px] font-medium transition-colors duration-200 cursor-pointer ${
+                  className={`relative z-10 flex flex-col items-center justify-center min-h-[48px] px-0.5 rounded-2xl text-[9.5px] sm:text-[10px] font-medium transition-colors duration-200 cursor-pointer whitespace-nowrap tracking-tight ${
                     active
                       ? 'text-[#E0A92E] font-semibold'
                       : 'text-cyan-50/80 hover:text-white'
                   }`}
                 >
-                  <Icon className="w-5 h-5 mb-0.5 drop-shadow-sm" />
+                  <Icon className="w-5 h-5 mb-0.5 drop-shadow-sm shrink-0" />
                   <span>{label}</span>
                 </button>
               );

@@ -27,6 +27,7 @@ import {
   getExpectedKnockoutTeamCount,
 } from './src/lib/roulette';
 import { compareCrossPoolStandings, computePoolStandings } from './src/lib/standings';
+import { buildOrderOfPlay } from './src/lib/orderOfPlay';
 import type {
   Category,
   DrawSpinPayload,
@@ -1019,6 +1020,56 @@ async function startServer() {
     await repo.upsertMatch(m);
     await broadcastFullState();
     res.json({ match: m });
+  });
+
+  app.post('/api/matches/apply-order-of-play', requireRole('admin'), async (req: AuthedRequest, res) => {
+    const startTimeStr = typeof req.body?.startTime === 'string' ? req.body.startTime : '10:30';
+    const [hhRaw, mmRaw] = startTimeStr.split(':').map((n: string) => Number(n));
+    const startMinutes =
+      (Number.isFinite(hhRaw) ? hhRaw : 10) * 60 + (Number.isFinite(mmRaw) ? mmRaw : 30);
+    const intervalMinutes = Math.max(15, Math.min(120, Number(req.body?.intervalMinutes) || 40));
+
+    const tournament = await repo.getTournament();
+    const categories = await repo.getCategories();
+    const teams = await repo.getTeams();
+    const matches = await repo.getMatches();
+
+    const plan = buildOrderOfPlay({
+      matches,
+      categories,
+      teams,
+      courtCount: tournament.courtCount,
+    });
+
+    let updatedCount = 0;
+    for (const wave of plan.upcomingWaves) {
+      const totalMin = startMinutes + Math.max(0, wave.wave - 1) * intervalMinutes;
+      const hh = String(Math.floor(totalMin / 60) % 24).padStart(2, '0');
+      const mm = String(totalMin % 60).padStart(2, '0');
+      const timeLabel = `${hh}:${mm}`;
+
+      for (const slot of wave.slots) {
+        const updated: Match = {
+          ...slot.match,
+          courtNumber: slot.courtNumber,
+          scheduledTime: timeLabel,
+        };
+        await repo.upsertMatch(updated);
+        updatedCount += 1;
+      }
+    }
+
+    await repo.addAuditLog({
+      id: `log_${crypto.randomUUID().slice(0, 8)}`,
+      action: 'APPLY_ORDER_OF_PLAY',
+      actorEmail: req.user!.email,
+      actorRole: req.user!.role,
+      categoryId: null,
+      details: `Order of Play disinkronkan ke ${updatedCount} pertandingan terjadwal (${plan.upcomingWaves.length} gelombang)`,
+      createdAt: new Date().toISOString(),
+    });
+    await broadcastFullState();
+    res.json({ updatedCount, waves: plan.upcomingWaves.length });
   });
 
   app.post('/api/matches/:id/claim', requireRole('admin', 'referee'), async (req: AuthedRequest, res) => {

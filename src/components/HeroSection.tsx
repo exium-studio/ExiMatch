@@ -1,5 +1,6 @@
 import React from 'react';
 import { CalendarDays, MapPin, Trophy } from 'lucide-react';
+import { buildOrderOfPlay } from '../lib/orderOfPlay';
 import { formatPointDisplay, getCompletedSetSummary, getEffectiveMatchRules } from '../lib/padelScoring';
 import type { Category, Match, Team, Tournament } from '../lib/types';
 import { getSponsorLogoZoomClass } from '../lib/sponsorZoom';
@@ -13,7 +14,7 @@ interface HeroSectionProps {
   isAdmin: boolean;
   isStaff: boolean;
   needsAdminBootstrap: boolean;
-  onNavigateTab: (tab: QuickMenuTab) => void;
+  onNavigateTab: (tab: QuickMenuTab | 'live') => void;
   onSelectCategory: (catId: string) => void;
   onOpenAuth: () => void;
 }
@@ -31,8 +32,15 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
   onOpenAuth,
 }) => {
   const liveMatches = matches.filter((m) => m.status === 'live');
-  const upcomingMatches = matches
-    .filter((m) => m.status === 'scheduled' && !m.isBye && m.teamAId && m.teamBId)
+  const orderOfPlay = buildOrderOfPlay({
+    matches,
+    categories,
+    teams,
+    courtCount: tournament.courtCount,
+  });
+  const upcomingSlots = orderOfPlay.upcomingWaves
+    .flatMap((w) => w.slots)
+    .filter((s) => s.match.teamAId && s.match.teamBId)
     .slice(0, 4);
 
   const teamMap = new Map<string, Team>();
@@ -57,7 +65,7 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
       <div className="lg:hidden">
         <QuickMenuGrid
           testId="quick-menu-mobile"
-          liveCount={liveMatches.length}
+          upcomingCount={orderOfPlay.totalUpcoming}
           teamCount={teams.length}
           isAdmin={isAdmin}
           isStaff={isStaff}
@@ -147,7 +155,7 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
             <QuickMenuGrid
               testId="quick-menu-desktop"
               className="hidden lg:block"
-              liveCount={liveMatches.length}
+              upcomingCount={orderOfPlay.totalUpcoming}
               teamCount={teams.length}
               isAdmin={isAdmin}
               isStaff={isStaff}
@@ -258,36 +266,37 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
           )}
         </section>
 
-        {/* Next Scheduled Matches */}
+        {/* Next Scheduled Matches (Interleaved Order of Play) */}
         <section className="lg:col-span-5 space-y-3">
           <div className="flex items-center justify-between">
             <h2 className="font-display text-2xl font-bold uppercase tracking-wide text-white">
-              Jadwal Berikutnya
+              Order of Play Berikutnya
             </h2>
             <button
               type="button"
-              onClick={() => onNavigateTab('schedule')}
+              onClick={() => onNavigateTab('order_of_play')}
               className="min-h-[40px] px-2 text-sm text-[#6FF3F0] hover:underline font-medium cursor-pointer"
             >
-              Semua Jadwal →
+              Order of Play →
             </button>
           </div>
 
           <div className="poster-card rounded-2xl divide-y divide-white/10">
-            {upcomingMatches.length === 0 ? (
+            {upcomingSlots.length === 0 ? (
               <div className="p-6 text-center text-sm text-cyan-100/70">
                 Belum ada jadwal pertandingan berikutnya.
               </div>
             ) : (
-              upcomingMatches.map((m) => {
+              upcomingSlots.map((slot) => {
+                const m = slot.match;
                 const tA = m.teamAId ? teamMap.get(m.teamAId) : undefined;
                 const tB = m.teamBId ? teamMap.get(m.teamBId) : undefined;
-                const cat = catMap.get(m.categoryId);
+                const cat = slot.category;
                 return (
                   <div key={m.id} className="p-4 flex items-center justify-between gap-3">
                     <div className="min-w-0">
                       <div className="text-xs text-cyan-100/70 mb-0.5">
-                        {m.scheduledTime ?? 'Segera'} · Lapangan {m.courtNumber ?? '-'} · {cat?.name ?? ''}
+                        Gelombang {slot.wave} · Lapangan {slot.courtNumber} · {cat?.name ?? ''}
                       </div>
                       <div className="text-sm font-semibold text-white truncate">
                         {tA?.name ?? m.teamALabel} vs {tB?.name ?? m.teamBLabel}

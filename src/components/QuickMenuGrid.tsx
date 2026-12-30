@@ -4,8 +4,8 @@ import {
   Dices,
   GitBranch,
   LayoutGrid,
+  ListOrdered,
   LogIn,
-  Radio,
   Settings,
   Shield,
   Tv,
@@ -13,7 +13,7 @@ import {
 } from 'lucide-react';
 
 export type QuickMenuTab =
-  | 'live'
+  | 'order_of_play'
   | 'schedule'
   | 'pools'
   | 'bracket'
@@ -24,7 +24,7 @@ export type QuickMenuTab =
   | 'admin';
 
 interface QuickMenuGridProps {
-  liveCount: number;
+  upcomingCount: number;
   teamCount: number;
   isAdmin: boolean;
   isStaff: boolean;
@@ -42,12 +42,11 @@ interface MenuItemConfig {
   iconBgClass: string;
   iconColorClass: string;
   badge?: string | number | null;
-  badgePulse?: boolean;
   onClick: () => void;
 }
 
 export const QuickMenuGrid: React.FC<QuickMenuGridProps> = ({
-  liveCount,
+  upcomingCount,
   teamCount,
   isAdmin,
   isStaff,
@@ -59,15 +58,14 @@ export const QuickMenuGrid: React.FC<QuickMenuGridProps> = ({
 }) => {
   const items: MenuItemConfig[] = [
     {
-      id: 'live',
-      label: 'Live',
-      icon: Radio,
+      id: 'order_of_play',
+      label: 'Order of Play',
+      icon: ListOrdered,
       iconBgClass:
-        'bg-gradient-to-br from-rose-500/35 via-red-500/25 to-rose-900/50 border-rose-400/50 shadow-[0_6px_18px_-4px_rgba(244,63,94,0.45)]',
-      iconColorClass: 'text-rose-200',
-      badge: liveCount > 0 ? liveCount : null,
-      badgePulse: liveCount > 0,
-      onClick: () => onNavigateTab('live'),
+        'bg-gradient-to-br from-[#6FF3F0]/30 via-cyan-500/20 to-teal-900/55 border-[#6FF3F0]/55 shadow-[0_6px_18px_-4px_rgba(111,243,240,0.4)]',
+      iconColorClass: 'text-[#6FF3F0]',
+      badge: upcomingCount > 0 ? upcomingCount : null,
+      onClick: () => onNavigateTab('order_of_play'),
     },
     {
       id: 'schedule',
@@ -165,18 +163,12 @@ export const QuickMenuGrid: React.FC<QuickMenuGridProps> = ({
               >
                 <Icon className={`w-5 h-5 sm:w-[22px] sm:h-[22px] ${item.iconColorClass}`} />
                 {item.badge !== null && item.badge !== undefined && (
-                  <span
-                    className={`absolute -top-1.5 -right-1.5 min-w-[20px] h-[18px] px-1 rounded-full text-[10px] font-extrabold tabular-nums flex items-center justify-center border border-[#042836] shadow-sm ${
-                      item.badgePulse
-                        ? 'bg-rose-500 text-white animate-pulse'
-                        : 'bg-[#E0A92E] text-[#042836]'
-                    }`}
-                  >
+                  <span className="absolute -top-1.5 -right-1.5 min-w-[20px] h-[18px] px-1 rounded-full text-[10px] font-extrabold tabular-nums flex items-center justify-center border border-[#042836] shadow-sm bg-[#E0A92E] text-[#042836]">
                     {item.badge}
                   </span>
                 )}
               </div>
-              <span className="text-[11px] sm:text-xs font-semibold text-cyan-50/95 group-hover:text-white leading-tight text-center whitespace-nowrap">
+              <span className="text-[10.5px] sm:text-xs font-semibold text-cyan-50/95 group-hover:text-white leading-tight text-center whitespace-nowrap tracking-tight">
                 {item.label}
               </span>
             </button>
