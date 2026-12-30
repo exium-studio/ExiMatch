@@ -43,7 +43,7 @@ function tierBorderTint(tier?: string) {
   return 'border-white/15';
 }
 
-function computeWaveEstimatedTime(startHour: number, startMin: number, waveIdx: number, intervalMin: number): string {
+function computeSlotEstimatedTime(startHour: number, startMin: number, waveIdx: number, intervalMin: number): string {
   const total = startHour * 60 + startMin + Math.max(0, waveIdx - 1) * intervalMin;
   const hh = Math.floor(total / 60) % 24;
   const mm = total % 60;
@@ -89,13 +89,21 @@ const HorizontalCardsCarousel: React.FC<HorizontalCardsCarouselProps> = ({
   const scrollByStep = (dir: -1 | 1) => {
     const el = scrollerRef.current;
     if (!el) return;
-    const step = Math.max(240, Math.round(el.clientWidth * 0.82));
+    const step = Math.max(260, Math.round(el.clientWidth * 0.84));
     el.scrollBy({ left: dir * step, behavior: 'smooth' });
   };
 
+  const desktopCols =
+    itemCount <= 1
+      ? 'sm:grid-cols-1'
+      : itemCount === 2
+        ? 'sm:grid-cols-2'
+        : itemCount === 3
+          ? 'sm:grid-cols-2 lg:grid-cols-3'
+          : 'sm:grid-cols-2 xl:grid-cols-4';
+
   return (
     <div className="relative group">
-      {/* Mobile subtle left/right edge fade masks when overflowing */}
       {canLeft && (
         <div
           aria-hidden="true"
@@ -109,13 +117,12 @@ const HorizontalCardsCarousel: React.FC<HorizontalCardsCarouselProps> = ({
         />
       )}
 
-      {/* Mobile floating chevron step buttons */}
       {canLeft && (
         <button
           type="button"
           onClick={() => scrollByStep(-1)}
           aria-label={`Geser ${label} ke kiri`}
-          className="sm:hidden absolute left-0.5 top-1/2 -translate-y-1/2 z-20 w-9 h-9 rounded-full bg-[#031d27]/90 border border-[#6FF3F0]/35 text-[#6FF3F0] flex items-center justify-center shadow-lg backdrop-blur-md active:scale-95 transition-transform cursor-pointer"
+          className="sm:hidden absolute left-0.5 top-40 z-20 w-9 h-9 rounded-full bg-[#031d27]/90 border border-[#6FF3F0]/35 text-[#6FF3F0] flex items-center justify-center shadow-lg backdrop-blur-md active:scale-95 transition-transform cursor-pointer"
         >
           <ChevronLeft className="w-4 h-4" />
         </button>
@@ -125,7 +132,7 @@ const HorizontalCardsCarousel: React.FC<HorizontalCardsCarouselProps> = ({
           type="button"
           onClick={() => scrollByStep(1)}
           aria-label={`Geser ${label} ke kanan`}
-          className="sm:hidden absolute right-0.5 top-1/2 -translate-y-1/2 z-20 w-9 h-9 rounded-full bg-[#031d27]/90 border border-[#6FF3F0]/35 text-[#6FF3F0] flex items-center justify-center shadow-lg backdrop-blur-md active:scale-95 transition-transform cursor-pointer"
+          className="sm:hidden absolute right-0.5 top-40 z-20 w-9 h-9 rounded-full bg-[#031d27]/90 border border-[#6FF3F0]/35 text-[#6FF3F0] flex items-center justify-center shadow-lg backdrop-blur-md active:scale-95 transition-transform cursor-pointer"
         >
           <ChevronRight className="w-4 h-4" />
         </button>
@@ -134,19 +141,11 @@ const HorizontalCardsCarousel: React.FC<HorizontalCardsCarouselProps> = ({
       <div
         ref={scrollerRef}
         onScroll={syncScrollState}
-        className={(() => {
-          const desktopCols =
-            itemCount <= 1
-              ? 'sm:grid-cols-1'
-              : itemCount === 2
-                ? 'sm:grid-cols-2'
-                : itemCount === 3
-                  ? 'sm:grid-cols-2 lg:grid-cols-3'
-                  : 'sm:grid-cols-2 lg:grid-cols-4';
-          return itemCount > 1
-            ? `flex sm:grid ${desktopCols} gap-3.5 overflow-x-auto sm:overflow-visible no-scrollbar snap-x snap-mandatory scroll-smooth touch-pan-x pb-1 sm:pb-0`
-            : 'grid grid-cols-1 gap-3.5';
-        })()}
+        className={
+          itemCount > 1
+            ? `flex sm:grid ${desktopCols} gap-4 overflow-x-auto sm:overflow-visible no-scrollbar snap-x snap-mandatory scroll-smooth touch-pan-x pb-1 sm:pb-0 items-start`
+            : 'grid grid-cols-1 gap-4'
+        }
       >
         {children}
       </div>
@@ -162,14 +161,13 @@ export const OrderOfPlayView: React.FC<OrderOfPlayViewProps> = ({
   isAdmin,
   onStateRefresh,
 }) => {
-  const [selectedCourt, setSelectedCourt] = useState<number | 'all'>('all');
+  const [selectedCourt, setSelectedCourt] = useState<number>(1);
   const [searchQuery, setSearchQuery] = useState('');
   const [showFinished, setShowFinished] = useState(false);
   const [applying, setApplying] = useState(false);
   const [applyFeedback, setApplyFeedback] = useState<string | null>(null);
   const [applyError, setApplyError] = useState<string | null>(null);
 
-  // Court filter rail refs & sliding glass pill state
   const courtRailRef = useRef<HTMLDivElement | null>(null);
   const courtInnerRef = useRef<HTMLDivElement | null>(null);
   const courtHighlightRef = useRef<HTMLSpanElement | null>(null);
@@ -182,6 +180,8 @@ export const OrderOfPlayView: React.FC<OrderOfPlayViewProps> = ({
     [courtCount]
   );
 
+  const activeCourt = Math.min(Math.max(1, selectedCourt), Math.max(1, courtNumbers.length));
+
   const syncRailScroll = useCallback(() => {
     const rail = courtRailRef.current;
     if (!rail) return;
@@ -193,25 +193,27 @@ export const OrderOfPlayView: React.FC<OrderOfPlayViewProps> = ({
   const syncCourtHighlight = useCallback(() => {
     const inner = courtInnerRef.current;
     const pill = courtHighlightRef.current;
-    const key = selectedCourt === 'all' ? 'all' : String(selectedCourt);
-    const target = courtButtonRefs.current[key];
-    if (!inner || !pill || !target) return;
+    if (!inner || !pill) return;
+    const target = courtButtonRefs.current[String(activeCourt)];
+    if (!target) {
+      pill.style.opacity = '0';
+      return;
+    }
 
     pill.style.width = `${target.offsetWidth}px`;
     pill.style.height = `${target.offsetHeight}px`;
     pill.style.transform = `translate3d(${target.offsetLeft}px, ${target.offsetTop}px, 0)`;
     pill.style.opacity = '1';
-  }, [selectedCourt]);
+  }, [activeCourt]);
 
   useEffect(() => {
     syncCourtHighlight();
     syncRailScroll();
-    const key = selectedCourt === 'all' ? 'all' : String(selectedCourt);
-    const btn = courtButtonRefs.current[key];
+    const btn = courtButtonRefs.current[String(activeCourt)];
     if (btn && courtRailRef.current) {
       btn.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
     }
-  }, [selectedCourt, courtNumbers.length, syncCourtHighlight, syncRailScroll]);
+  }, [activeCourt, courtNumbers.length, syncCourtHighlight, syncRailScroll]);
 
   useEffect(() => {
     const rail = courtRailRef.current;
@@ -250,7 +252,6 @@ export const OrderOfPlayView: React.FC<OrderOfPlayViewProps> = ({
     return m;
   }, [categories]);
 
-  // Compute full interleaved Order of Play across ALL categories so stamina & rest waves stay accurate
   const plan = useMemo(
     () =>
       buildOrderOfPlay({
@@ -264,11 +265,8 @@ export const OrderOfPlayView: React.FC<OrderOfPlayViewProps> = ({
 
   const normalizedQuery = searchQuery.trim().toLowerCase();
 
-  const matchesFilter = useCallback(
+  const matchesSearch = useCallback(
     (slot: OrderOfPlaySlot): boolean => {
-      if (selectedCourt !== 'all' && slot.courtNumber !== selectedCourt) {
-        return false;
-      }
       if (!normalizedQuery) return true;
       const tA = slot.match.teamAId ? teamMap.get(slot.match.teamAId) : undefined;
       const tB = slot.match.teamBId ? teamMap.get(slot.match.teamBId) : undefined;
@@ -290,29 +288,24 @@ export const OrderOfPlayView: React.FC<OrderOfPlayViewProps> = ({
         .toLowerCase();
       return hay.includes(normalizedQuery);
     },
-    [selectedCourt, normalizedQuery, teamMap]
+    [normalizedQuery, teamMap]
   );
 
-  const filteredLiveSlots = useMemo(
-    () => (plan.liveWave ? plan.liveWave.slots.filter(matchesFilter) : []),
-    [plan.liveWave, matchesFilter]
-  );
-
-  const filteredUpcomingWaves = useMemo(
-    () =>
-      plan.upcomingWaves
-        .map((w) => ({
-          ...w,
-          slots: w.slots.filter(matchesFilter),
-        }))
-        .filter((w) => w.slots.length > 0),
-    [plan.upcomingWaves, matchesFilter]
-  );
+  const displayedCourts = useMemo(() => {
+    return plan.courtQueues
+      .filter((cq) => Boolean(normalizedQuery) || cq.courtNumber === activeCourt)
+      .map((cq) => ({
+        ...cq,
+        liveSlots: cq.liveSlots.filter(matchesSearch),
+        upcomingSlots: cq.upcomingSlots.filter(matchesSearch),
+      }))
+      .filter((cq) => !normalizedQuery || cq.liveSlots.length > 0 || cq.upcomingSlots.length > 0);
+  }, [plan.courtQueues, activeCourt, normalizedQuery, matchesSearch]);
 
   const filteredFinished = useMemo(
     () =>
       plan.finishedMatches.filter((m) => {
-        if (selectedCourt !== 'all' && m.courtNumber !== selectedCourt) return false;
+        if (!normalizedQuery && m.courtNumber !== activeCourt) return false;
         if (!normalizedQuery) return true;
         const tA = m.teamAId ? teamMap.get(m.teamAId) : undefined;
         const tB = m.teamBId ? teamMap.get(m.teamBId) : undefined;
@@ -332,7 +325,7 @@ export const OrderOfPlayView: React.FC<OrderOfPlayViewProps> = ({
           .toLowerCase();
         return hay.includes(normalizedQuery);
       }),
-    [plan.finishedMatches, selectedCourt, normalizedQuery, teamMap]
+    [plan.finishedMatches, activeCourt, normalizedQuery, teamMap]
   );
 
   async function handleApplyToSchedule() {
@@ -353,28 +346,33 @@ export const OrderOfPlayView: React.FC<OrderOfPlayViewProps> = ({
     }
   }
 
+  const totalLive = plan.liveWave?.slots.length ?? 0;
+  const isSingleCourtMode = displayedCourts.length === 1;
+
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       {/* Header */}
       <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
         <div className="space-y-1.5">
           <div className="flex items-center gap-2 text-xs font-semibold text-[#6FF3F0]">
             <ListOrdered className="w-4 h-4 text-[#E0A92E]" />
-            <span>Urutan Pertandingan Lapangan</span>
+            <span>Antrean Pertandingan Per Lapangan</span>
           </div>
           <h1 className="font-display text-3xl sm:text-4xl font-bold uppercase tracking-wide text-white text-balance">
             Order of Play
           </h1>
           <p className="text-sm text-cyan-100/75 max-w-3xl">
-            Menampilkan pasangan yang bertanding di setiap lapangan secara bergiliran antar kategori (Gold, Silver, dan Bronze) agar pemain tidak bermain berturut-turut dan stamina tetap terjaga.
+            Lihat pertandingan yang sedang berlangsung dan antrean berikutnya di masing-masing lapangan. Susunan kategori Gold, Silver, dan Bronze diatur bergantian agar pemain tetap bugar.
           </p>
         </div>
 
         <div className="flex flex-col sm:flex-row lg:flex-col items-start sm:items-center lg:items-end gap-2.5 shrink-0">
           <div className="flex flex-wrap items-center gap-2 text-xs text-cyan-100/80 tabular-score">
-            <span>{plan.upcomingWaves.length} Gelombang Terjadwal</span>
+            <span>{courtNumbers.length} Lapangan</span>
             <span aria-hidden="true">·</span>
-            <span>{plan.totalUpcoming} Laga Berikutnya</span>
+            <span className="text-[#6FF3F0] font-semibold">{totalLive} Sedang Main</span>
+            <span aria-hidden="true">·</span>
+            <span>{plan.totalUpcoming} Antrean Berikutnya</span>
             <span aria-hidden="true">·</span>
             <span className={plan.backToBackCount === 0 ? 'text-emerald-300 font-semibold' : 'text-amber-300'}>
               {plan.backToBackCount === 0
@@ -410,7 +408,6 @@ export const OrderOfPlayView: React.FC<OrderOfPlayViewProps> = ({
 
       {/* Filter Bar: Court-Only Sleek Horizontal Rail + Player Search */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
-        {/* Sleek horizontal scrollable court selector with edge fades, scroll chevrons, and sliding highlight */}
         <div
           data-testid="oop-court-rail"
           className="relative flex items-center rounded-2xl bg-[#031d27]/85 border border-cyan-400/20 p-1 min-w-0 max-w-full md:w-auto"
@@ -445,23 +442,8 @@ export const OrderOfPlayView: React.FC<OrderOfPlayViewProps> = ({
                 className="pointer-events-none absolute top-0 left-0 z-0 rounded-xl bg-[#6FF3F0] shadow-[0_2px_12px_rgba(111,243,240,0.3)] liquid-glass-slider opacity-0"
               />
 
-              <button
-                ref={(el) => {
-                  courtButtonRefs.current['all'] = el;
-                }}
-                type="button"
-                onClick={() => setSelectedCourt('all')}
-                className={`relative z-10 min-h-[42px] px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold transition-colors duration-200 whitespace-nowrap shrink-0 snap-start cursor-pointer ${
-                  selectedCourt === 'all'
-                    ? 'text-[#042836]'
-                    : 'text-cyan-100/80 hover:text-white'
-                }`}
-              >
-                Semua Lapangan
-              </button>
-
               {courtNumbers.map((num) => {
-                const active = selectedCourt === num;
+                const active = activeCourt === num;
                 return (
                   <button
                     key={num}
@@ -469,6 +451,7 @@ export const OrderOfPlayView: React.FC<OrderOfPlayViewProps> = ({
                       courtButtonRefs.current[String(num)] = el;
                     }}
                     type="button"
+                    aria-pressed={active}
                     onClick={() => setSelectedCourt(num)}
                     className={`relative z-10 min-h-[42px] px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold transition-colors duration-200 whitespace-nowrap shrink-0 snap-start cursor-pointer ${
                       active ? 'text-[#042836]' : 'text-cyan-100/80 hover:text-white'
@@ -515,237 +498,242 @@ export const OrderOfPlayView: React.FC<OrderOfPlayViewProps> = ({
         </div>
       </div>
 
-      {/* Currently On Court (Live Wave) */}
-      {filteredLiveSlots.length > 0 && (
-        <section className="space-y-3" data-testid="oop-live-wave">
-          <div className="flex items-center justify-between gap-2">
-            <h2 className="font-display text-2xl font-bold uppercase tracking-wide text-white flex items-center gap-2">
-              <Radio className="w-5 h-5 text-[#6FF3F0]" />
-              <span>Sedang Main di Lapangan (Live)</span>
-            </h2>
-            <span className="text-xs font-semibold text-[#6FF3F0] shrink-0">
-              {filteredLiveSlots.length} Lapangan Aktif
-            </span>
-          </div>
-
-          <HorizontalCardsCarousel itemCount={filteredLiveSlots.length} label="pertandingan live">
-            {filteredLiveSlots.map((slot) => {
-              const m = slot.match;
-              const tA = m.teamAId ? teamMap.get(m.teamAId) : undefined;
-              const tB = m.teamBId ? teamMap.get(m.teamBId) : undefined;
-              const pts = formatPointDisplay(m.scoreState, getEffectiveMatchRules(slot.category, m));
-              const cardWidthClass =
-                filteredLiveSlots.length > 1
-                  ? 'w-[84%] max-w-[320px] sm:w-auto sm:max-w-none shrink-0 snap-start'
-                  : 'w-full';
-
-              return (
-                <article
-                  key={m.id}
-                  className={`${cardWidthClass} poster-card-live rounded-2xl p-4 space-y-3 flex flex-col justify-between`}
-                >
-                  <div className="space-y-2">
-                    <div className="flex items-center justify-between gap-2 text-xs">
-                      <span className="font-bold text-white">
-                        Lapangan {slot.courtNumber}
-                      </span>
-                      <span className="text-[#6FF3F0] font-bold">LIVE</span>
-                    </div>
-
-                    <div className="text-xs text-cyan-100/75">
-                      <span className={`font-semibold ${tierTextColor(slot.category?.tier)}`}>
-                        {slot.category?.name ?? '-'}
-                      </span>
-                      <span aria-hidden="true" className="mx-1.5">·</span>
-                      <span>{m.roundLabel}</span>
-                    </div>
-                  </div>
-
-                  <div className="space-y-2 pt-1">
-                    <div className="flex items-center justify-between gap-2 bg-[#042430]/75 rounded-xl px-3 py-2">
-                      <div className="min-w-0">
-                        <div className="text-sm font-semibold text-white truncate">
-                          {m.scoreState.server === 'A' ? '● ' : ''}
-                          {tA?.name ?? m.teamALabel ?? 'Tim A'}
-                        </div>
-                        {tA && (
-                          <div className="text-[11px] text-cyan-100/60 truncate">
-                            {tA.player1} / {tA.player2}
-                          </div>
-                        )}
-                      </div>
-                      <div className="flex items-center gap-2 shrink-0 tabular-score">
-                        <span className="text-sm font-bold text-white">{m.scoreState.gameA}</span>
-                        <span className="min-w-[34px] text-center py-0.5 px-1.5 rounded-lg bg-[#E0A92E] text-[#042836] font-extrabold text-sm">
-                          {pts.a}
-                        </span>
-                      </div>
-                    </div>
-
-                    <div className="flex items-center justify-between gap-2 bg-[#042430]/75 rounded-xl px-3 py-2">
-                      <div className="min-w-0">
-                        <div className="text-sm font-semibold text-white truncate">
-                          {m.scoreState.server === 'B' ? '● ' : ''}
-                          {tB?.name ?? m.teamBLabel ?? 'Tim B'}
-                        </div>
-                        {tB && (
-                          <div className="text-[11px] text-cyan-100/60 truncate">
-                            {tB.player1} / {tB.player2}
-                          </div>
-                        )}
-                      </div>
-                      <div className="flex items-center gap-2 shrink-0 tabular-score">
-                        <span className="text-sm font-bold text-white">{m.scoreState.gameB}</span>
-                        <span className="min-w-[34px] text-center py-0.5 px-1.5 rounded-lg bg-[#E0A92E] text-[#042836] font-extrabold text-sm">
-                          {pts.b}
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-                </article>
-              );
-            })}
-          </HorizontalCardsCarousel>
-        </section>
-      )}
-
-      {/* Interleaved Upcoming Order of Play Waves */}
-      {filteredUpcomingWaves.length === 0 && filteredLiveSlots.length === 0 ? (
+      {/* Per-Court Order of Play Board */}
+      {displayedCourts.length === 0 ? (
         <div className="poster-card rounded-2xl p-8 text-center text-cyan-100/75 space-y-2">
           <Layers className="w-8 h-8 mx-auto text-[#6FF3F0]/60" />
           <p className="text-sm">
-            Belum ada pertandingan terjadwal yang cocok dengan filter Anda.
+            Belum ada pertandingan yang cocok dengan pencarian Anda.
           </p>
         </div>
       ) : (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5" data-testid="oop-upcoming-waves">
-          {(() => {
-            let halfCursor = 0;
-            return filteredUpcomingWaves.map((wave, idx) => {
-              const estTime = computeWaveEstimatedTime(10, 30, wave.wave, 40);
-              const catsInWave = [...new Set(wave.slots.map((s) => s.category?.name).filter(Boolean))];
-              const nextIsWide =
-                idx < filteredUpcomingWaves.length - 1 &&
-                filteredUpcomingWaves[idx + 1].slots.length >= 3;
-              const isLast = idx === filteredUpcomingWaves.length - 1;
-              let spanFull = wave.slots.length >= 3;
+        <div data-testid="oop-court-board">
+          <HorizontalCardsCarousel itemCount={displayedCourts.length} label="lapangan">
+            {displayedCourts.map((court) => {
+              const hasLive = court.liveSlots.length > 0;
+              const columnWidthClass =
+                displayedCourts.length > 1
+                  ? 'w-[86%] max-w-[340px] sm:w-auto sm:max-w-none shrink-0 snap-start'
+                  : 'w-full';
 
-              if (!spanFull && halfCursor % 2 === 0 && (isLast || nextIsWide)) {
-                spanFull = true;
-              }
-              halfCursor = spanFull ? 0 : halfCursor + 1;
+              const totalCourtItems = court.liveSlots.length + court.upcomingSlots.length;
+              const statusText = hasLive
+                ? `Live · ${court.upcomingSlots.length} Antrean`
+                : court.upcomingSlots.length > 0
+                  ? `${court.upcomingSlots.length} Laga`
+                  : 'Kosong';
+
+              const itemsContainerClass = isSingleCourtMode
+                ? totalCourtItems <= 1
+                  ? 'grid grid-cols-1 gap-3.5'
+                  : totalCourtItems === 2
+                    ? 'grid grid-cols-1 md:grid-cols-2 gap-3.5'
+                    : 'grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5'
+                : 'space-y-3';
 
               return (
                 <section
-                  key={wave.wave}
-                  data-testid={`oop-wave-${wave.wave}`}
-                  className={`poster-card rounded-2xl p-4 sm:p-5 space-y-4 ${
-                    spanFull ? 'lg:col-span-2' : ''
-                  }`}
+                  key={court.courtNumber}
+                  data-testid={`oop-court-${court.courtNumber}`}
+                  className={`${columnWidthClass} ${
+                    hasLive ? 'poster-card-live' : 'poster-card'
+                  } rounded-2xl p-4 space-y-3.5`}
                 >
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-3">
-                  <div className="flex flex-wrap items-center gap-2.5">
-                    <h2 className="font-display text-xl sm:text-2xl font-bold uppercase tracking-wide text-white">
-                      {wave.label}
-                    </h2>
-                    <span className="text-xs text-[#E0A92E] font-semibold tabular-score">
-                      Est. {estTime}
+                  {/* Court Column Header */}
+                  <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b border-white/10 pb-3">
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {hasLive && (
+                        <Radio className="w-4 h-4 text-[#6FF3F0] shrink-0" aria-hidden="true" />
+                      )}
+                      <h2 className="font-display text-xl sm:text-2xl font-bold uppercase tracking-wide text-white whitespace-nowrap">
+                        Lapangan {court.courtNumber}
+                      </h2>
+                    </div>
+                    <span
+                      className={`text-xs font-semibold tabular-score whitespace-nowrap ${
+                        hasLive ? 'text-[#6FF3F0]' : 'text-cyan-100/75'
+                      }`}
+                    >
+                      {statusText}
                     </span>
                   </div>
 
-                  <div className="text-xs text-cyan-100/75">
-                    <span>Selang-seling: </span>
-                    <span className="text-white font-medium">{catsInWave.join(' · ')}</span>
-                  </div>
-                </div>
+                  {court.liveSlots.length === 0 && court.upcomingSlots.length === 0 ? (
+                    <div className="rounded-xl bg-[#042430]/60 border border-white/10 p-5 text-center text-xs text-cyan-100/60">
+                      Belum ada pertandingan di lapangan ini.
+                    </div>
+                  ) : (
+                    <div className={itemsContainerClass}>
+                      {/* 1. Currently Live Match(es) on this court */}
+                      {court.liveSlots.map((slot) => {
+                        const m = slot.match;
+                        const tA = m.teamAId ? teamMap.get(m.teamAId) : undefined;
+                        const tB = m.teamBId ? teamMap.get(m.teamBId) : undefined;
+                        const pts = formatPointDisplay(m.scoreState, getEffectiveMatchRules(slot.category, m));
 
-                <HorizontalCardsCarousel itemCount={wave.slots.length} label={wave.label}>
-                  {wave.slots.map((slot) => {
-                    const m = slot.match;
-                    const tA = m.teamAId ? teamMap.get(m.teamAId) : undefined;
-                    const tB = m.teamBId ? teamMap.get(m.teamBId) : undefined;
-
-                    const restText = slot.isBackToBack
-                      ? 'Jeda padat · minim 1 laga jeda'
-                      : slot.restWaves !== null
-                        ? `Istirahat ${slot.restWaves} gelombang`
-                        : 'Laga pertama sesi';
-
-                    const cardWidthClass =
-                      wave.slots.length > 1
-                        ? 'w-[84%] max-w-[320px] sm:w-auto sm:max-w-none shrink-0 snap-start'
-                        : 'w-full';
-
-                    return (
-                      <article
-                        key={m.id}
-                        data-testid={`oop-slot-${m.id}`}
-                        className={`${cardWidthClass} rounded-2xl bg-[#042430]/80 border ${tierBorderTint(slot.category?.tier)} p-4 flex flex-col justify-between gap-3`}
-                      >
-                        <div className="space-y-2">
-                          <div className="flex items-center justify-between gap-2 text-xs">
-                            <span className="font-bold text-white tabular-score">
-                              Lapangan {slot.courtNumber}
-                            </span>
-                            <span className={`font-semibold ${tierTextColor(slot.category?.tier)}`}>
-                              {slot.category?.name ?? '-'}
-                            </span>
-                          </div>
-
-                          <div className="text-xs text-cyan-100/65 truncate">
-                            {m.roundLabel}
-                          </div>
-
-                          <div className="space-y-1.5 pt-1">
-                            <div>
-                              <div className="text-sm font-semibold text-white truncate">
-                                {tA?.name ?? m.teamALabel ?? 'TBD'}
-                              </div>
-                              {tA && (
-                                <div className="text-[11px] text-cyan-100/60 truncate">
-                                  {tA.player1} / {tA.player2}
-                                </div>
-                              )}
-                            </div>
-
-                            <div className="text-[11px] text-cyan-100/45 font-semibold">vs</div>
-
-                            <div>
-                              <div className="text-sm font-semibold text-white truncate">
-                                {tB?.name ?? m.teamBLabel ?? 'TBD'}
-                              </div>
-                              {tB && (
-                                <div className="text-[11px] text-cyan-100/60 truncate">
-                                  {tB.player1} / {tB.player2}
-                                </div>
-                              )}
-                            </div>
-                          </div>
-                        </div>
-
-                        <div className="pt-2 border-t border-white/10 flex items-center justify-between gap-2 text-[11px]">
-                          <span
-                            className={`inline-flex items-center gap-1 font-medium ${
-                              slot.isBackToBack ? 'text-amber-300' : 'text-emerald-300/90'
-                            }`}
+                        return (
+                          <article
+                            key={m.id}
+                            data-testid={`oop-slot-${m.id}`}
+                            className="rounded-xl bg-[#063A4E]/90 border border-[#6FF3F0]/60 p-3.5 space-y-2.5 shadow-[0_0_20px_rgba(111,243,240,0.12)]"
                           >
-                            <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
-                            <span>{restText}</span>
-                          </span>
-                          {m.scoringOverride && (
-                            <span className="text-[#E0A92E] truncate max-w-[110px]">
-                              {formatScoringSummary(getEffectiveMatchRules(slot.category, m))}
-                            </span>
-                          )}
-                        </div>
-                      </article>
-                    );
-                  })}
-                </HorizontalCardsCarousel>
-              </section>
-            );
-            });
-          })()}
+                            <div className="flex items-center justify-between gap-2 text-xs">
+                              <span className="font-bold text-[#6FF3F0] uppercase tracking-wide">
+                                Sedang Main
+                              </span>
+                              <span className="text-[#6FF3F0] font-bold">LIVE</span>
+                            </div>
+
+                            <div className="text-xs text-cyan-100/75 truncate">
+                              <span className={`font-semibold ${tierTextColor(slot.category?.tier)}`}>
+                                {slot.category?.name ?? '-'}
+                              </span>
+                              <span aria-hidden="true" className="mx-1.5">·</span>
+                              <span>{m.roundLabel}</span>
+                            </div>
+
+                            <div className="space-y-1.5">
+                              <div className="flex items-center justify-between gap-2 bg-[#042430]/85 rounded-lg px-2.5 py-2">
+                                <div className="min-w-0">
+                                  <div className="text-sm font-semibold text-white truncate">
+                                    {m.scoreState.server === 'A' ? '● ' : ''}
+                                    {tA?.name ?? m.teamALabel ?? 'Tim A'}
+                                  </div>
+                                  {tA && (
+                                    <div className="text-[11px] text-cyan-100/60 truncate">
+                                      {tA.player1} / {tA.player2}
+                                    </div>
+                                  )}
+                                </div>
+                                <div className="flex items-center gap-1.5 shrink-0 tabular-score">
+                                  <span className="text-sm font-bold text-white">{m.scoreState.gameA}</span>
+                                  <span className="min-w-[32px] text-center py-0.5 px-1.5 rounded-md bg-[#E0A92E] text-[#042836] font-extrabold text-xs">
+                                    {pts.a}
+                                  </span>
+                                </div>
+                              </div>
+
+                              <div className="flex items-center justify-between gap-2 bg-[#042430]/85 rounded-lg px-2.5 py-2">
+                                <div className="min-w-0">
+                                  <div className="text-sm font-semibold text-white truncate">
+                                    {m.scoreState.server === 'B' ? '● ' : ''}
+                                    {tB?.name ?? m.teamBLabel ?? 'Tim B'}
+                                  </div>
+                                  {tB && (
+                                    <div className="text-[11px] text-cyan-100/60 truncate">
+                                      {tB.player1} / {tB.player2}
+                                    </div>
+                                  )}
+                                </div>
+                                <div className="flex items-center gap-1.5 shrink-0 tabular-score">
+                                  <span className="text-sm font-bold text-white">{m.scoreState.gameB}</span>
+                                  <span className="min-w-[32px] text-center py-0.5 px-1.5 rounded-md bg-[#E0A92E] text-[#042836] font-extrabold text-xs">
+                                    {pts.b}
+                                  </span>
+                                </div>
+                              </div>
+                            </div>
+                          </article>
+                        );
+                      })}
+
+                      {/* 2. Upcoming Queue on this court (Main Berikutnya -> Antrean 2 -> ...) */}
+                      {court.upcomingSlots.map((slot, idx) => {
+                        const m = slot.match;
+                        const tA = m.teamAId ? teamMap.get(m.teamAId) : undefined;
+                        const tB = m.teamBId ? teamMap.get(m.teamBId) : undefined;
+                        const estTime = computeSlotEstimatedTime(10, 30, slot.wave, 40);
+
+                        const queueLabel =
+                          idx === 0 ? 'Main Berikutnya' : `Antrean ${idx + 1}`;
+
+                        const restText = slot.isBackToBack
+                          ? 'Jeda padat'
+                          : slot.restWaves !== null
+                            ? `Istirahat ${slot.restWaves} sesi`
+                            : 'Laga pertama';
+
+                        return (
+                          <article
+                            key={m.id}
+                            data-testid={`oop-slot-${m.id}`}
+                            className={`rounded-xl bg-[#042430]/85 border ${
+                              idx === 0 ? 'border-[#E0A92E]/50' : tierBorderTint(slot.category?.tier)
+                            } p-3.5 space-y-2.5 flex flex-col justify-between`}
+                          >
+                            <div className="space-y-2">
+                              <div className="flex items-center justify-between gap-2 text-xs">
+                                <span
+                                  className={`font-bold ${
+                                    idx === 0 ? 'text-[#E0A92E]' : 'text-cyan-100/80'
+                                  }`}
+                                >
+                                  {queueLabel}
+                                </span>
+                                <span className="text-cyan-100/70 font-medium tabular-score">
+                                  Est. {estTime}
+                                </span>
+                              </div>
+
+                              <div className="text-xs text-cyan-100/70 truncate">
+                                <span className={`font-semibold ${tierTextColor(slot.category?.tier)}`}>
+                                  {slot.category?.name ?? '-'}
+                                </span>
+                                <span aria-hidden="true" className="mx-1.5">·</span>
+                                <span>{m.roundLabel}</span>
+                              </div>
+
+                              <div className="space-y-1.5 pt-0.5">
+                                <div>
+                                  <div className="text-sm font-semibold text-white truncate">
+                                    {tA?.name ?? m.teamALabel ?? 'TBD'}
+                                  </div>
+                                  {tA && (
+                                    <div className="text-[11px] text-cyan-100/60 truncate">
+                                      {tA.player1} / {tA.player2}
+                                    </div>
+                                  )}
+                                </div>
+
+                                <div className="text-[11px] text-cyan-100/45 font-semibold">vs</div>
+
+                                <div>
+                                  <div className="text-sm font-semibold text-white truncate">
+                                    {tB?.name ?? m.teamBLabel ?? 'TBD'}
+                                  </div>
+                                  {tB && (
+                                    <div className="text-[11px] text-cyan-100/60 truncate">
+                                      {tB.player1} / {tB.player2}
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+
+                            <div className="pt-2 border-t border-white/10 flex items-center justify-between gap-2 text-[11px]">
+                              <span
+                                className={`inline-flex items-center gap-1 font-medium ${
+                                  slot.isBackToBack ? 'text-amber-300' : 'text-emerald-300/90'
+                                }`}
+                              >
+                                <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                                <span>{restText}</span>
+                              </span>
+                              {m.scoringOverride && (
+                                <span className="text-[#E0A92E] truncate max-w-[110px]">
+                                  {formatScoringSummary(getEffectiveMatchRules(slot.category, m))}
+                                </span>
+                              )}
+                            </div>
+                          </article>
+                        );
+                      })}
+                    </div>
+                  )}
+                </section>
+              );
+            })}
+          </HorizontalCardsCarousel>
         </div>
       )}
 

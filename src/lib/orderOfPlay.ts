@@ -16,9 +16,17 @@ export interface OrderOfPlayWave {
   slots: OrderOfPlaySlot[];
 }
 
+export interface OrderOfPlayCourtQueue {
+  courtNumber: number;
+  liveSlots: OrderOfPlaySlot[];
+  upcomingSlots: OrderOfPlaySlot[];
+  finishedMatches: Match[];
+}
+
 export interface OrderOfPlayPlan {
   liveWave: OrderOfPlayWave | null;
   upcomingWaves: OrderOfPlayWave[];
+  courtQueues: OrderOfPlayCourtQueue[];
   finishedMatches: Match[];
   backToBackCount: number;
   totalUpcoming: number;
@@ -54,6 +62,7 @@ function getParticipantKeys(match: Match, teamMap: Map<string, Team>): string[] 
 /**
  * Builds an interleaved, stamina-aware Order of Play across all categories & courts:
  * - Interleaves Gold, Silver, and Bronze across waves and courts (never all Gold first, then Silver).
+ * - Balances assignments across all active courts so every court has a clear queue.
  * - Gives Gold tier primary showcase priority while keeping Silver & Bronze progressing smoothly.
  * - Prevents players/teams from playing consecutive waves whenever rested matches exist.
  */
@@ -88,27 +97,70 @@ export function buildOrderOfPlay(params: {
     }
   }
 
+  // Track per-court load and last category so courts stay balanced and interleaved
+  const courtLoad = new Map<number, number>();
+  const lastCategoryByCourt = new Map<number, string>();
+  const liveCourts = new Set<number>();
+  for (let c = 1; c <= maxCourts; c++) {
+    courtLoad.set(c, 0);
+  }
+
+  const liveSlots: OrderOfPlaySlot[] = liveMatches.map((m, idx) => {
+    const rawCourt = m.courtNumber ?? ((idx % maxCourts) + 1);
+    const courtNum = Math.min(maxCourts, Math.max(1, rawCourt));
+    liveCourts.add(courtNum);
+    courtLoad.set(courtNum, (courtLoad.get(courtNum) ?? 0) + 1);
+    lastCategoryByCourt.set(courtNum, m.categoryId);
+    return {
+      wave: 0,
+      courtNumber: courtNum,
+      match: m,
+      category: catMap.get(m.categoryId),
+      restWaves: null,
+      isBackToBack: false,
+    };
+  });
+
   const liveWave: OrderOfPlayWave | null =
-    liveMatches.length > 0
+    liveSlots.length > 0
       ? {
           wave: 0,
           label: 'Sedang Berlangsung (Live)',
           isLiveWave: true,
-          slots: liveMatches.map((m, idx) => ({
-            wave: 0,
-            courtNumber: m.courtNumber ?? ((idx % maxCourts) + 1),
-            match: m,
-            category: catMap.get(m.categoryId),
-            restWaves: null,
-            isBackToBack: false,
-          })),
+          slots: liveSlots,
         }
       : null;
+
+  const buildCourtQueues = (waves: OrderOfPlayWave[]): OrderOfPlayCourtQueue[] => {
+    const queues = new Map<number, OrderOfPlayCourtQueue>();
+    for (let c = 1; c <= maxCourts; c++) {
+      queues.set(c, {
+        courtNumber: c,
+        liveSlots: [],
+        upcomingSlots: [],
+        finishedMatches: [],
+      });
+    }
+    for (const s of liveSlots) {
+      queues.get(s.courtNumber)?.liveSlots.push(s);
+    }
+    for (const w of waves) {
+      for (const s of w.slots) {
+        queues.get(s.courtNumber)?.upcomingSlots.push(s);
+      }
+    }
+    for (const m of finishedMatches) {
+      const c = Math.min(maxCourts, Math.max(1, m.courtNumber ?? 1));
+      queues.get(c)?.finishedMatches.push(m);
+    }
+    return Array.from(queues.values()).sort((a, b) => a.courtNumber - b.courtNumber);
+  };
 
   if (pending.length === 0) {
     return {
       liveWave,
       upcomingWaves: [],
+      courtQueues: buildCourtQueues([]),
       finishedMatches,
       backToBackCount: 0,
       totalUpcoming: 0,
@@ -122,7 +174,6 @@ export function buildOrderOfPlay(params: {
     totalByCategory.set(m.categoryId, (totalByCategory.get(m.categoryId) ?? 0) + 1);
   }
 
-  // Track category round minima so earlier rounds of a category go before later rounds
   const remaining = [...pending];
   const upcomingWaves: OrderOfPlayWave[] = [];
   let waveNumber = 1;
@@ -138,7 +189,6 @@ export function buildOrderOfPlay(params: {
     const activeParticipantsInWave = new Set<string>();
     const waveCatCounts = new Map<string, number>();
 
-    // Determine earliest unscheduled roundNumber per category among remaining matches
     const earliestRoundByCat = new Map<string, number>();
     for (const m of remaining) {
       const stageRank = m.stage === 'group' ? m.roundNumber : 100 + m.roundNumber;
@@ -149,7 +199,6 @@ export function buildOrderOfPlay(params: {
     }
 
     while (waveMatches.length < maxCourts && remaining.length > 0) {
-      // Filter matches whose participants are not already playing in this wave
       const nonConflicting = remaining
         .map((m, idx) => ({ match: m, idx }))
         .filter(({ match }) => {
@@ -181,7 +230,7 @@ export function buildOrderOfPlay(params: {
         const progressRatio = catDone / catTotal;
         const stageRank = match.stage === 'group' ? match.roundNumber : 100 + match.roundNumber;
         const roundDelta = stageRank - (earliestRoundByCat.get(match.categoryId) ?? stageRank);
-        const readyBonus = match.teamAId && match.teamBId ? 0 : 1; // Known pairings before TBD
+        const readyBonus = match.teamAId && match.teamBId ? 0 : 1;
 
         return {
           match,
@@ -199,8 +248,6 @@ export function buildOrderOfPlay(params: {
 
       const hasRestedOption = evaluated.some((c) => c.backToBackTeams === 0);
 
-      // Stamina protection: if at least 1 match is already scheduled in this wave,
-      // do NOT force a tired (back-to-back) team onto an extra court — let them rest this wave!
       if (waveMatches.length > 0 && !hasRestedOption) {
         break;
       }
@@ -210,43 +257,27 @@ export function buildOrderOfPlay(params: {
         : evaluated;
 
       poolToRank.sort((a, b) => {
-        // 1. Real matchups before TBD placeholders
         if (a.readyBonus !== b.readyBonus) return a.readyBonus - b.readyBonus;
-
-        // 2. Fewer back-to-back participants (when forced)
         if (a.backToBackTeams !== b.backToBackTeams) {
           return a.backToBackTeams - b.backToBackTeams;
         }
-
-        // 3. Interleave categories inside the same wave (prefer category not yet in this wave)
         if (a.inWaveCatCount !== b.inWaveCatCount) {
           return a.inWaveCatCount - b.inWaveCatCount;
         }
-
-        // 4. For single-court / consecutive wave slots, avoid repeating the exact same category back-to-back
         if (waveMatches.length === 0 && lastSingleWaveCategoryId) {
           const aSame = a.match.categoryId === lastSingleWaveCategoryId ? 1 : 0;
           const bSame = b.match.categoryId === lastSingleWaveCategoryId ? 1 : 0;
           if (aSame !== bSame) return aSame - bSame;
         }
-
-        // 5. Keep Gold slightly ahead while balancing Silver & Bronze progress
-        // Score combines category completion ratio (lower = needs turn) minus subtle Gold priority
         const aCatScore = a.progressRatio - a.tierPrio * 0.08;
         const bCatScore = b.progressRatio - b.tierPrio * 0.08;
         if (Math.abs(aCatScore - bCatScore) > 0.01) {
           return aCatScore - bCatScore;
         }
-
-        // 6. Earlier round within category first (Putaran 1 before Putaran 2)
         if (a.roundDelta !== b.roundDelta) return a.roundDelta - b.roundDelta;
-
-        // 7. Prefer teams that have waited more waves (larger minRest)
         const aRest = a.minRest ?? 999;
         const bRest = b.minRest ?? 999;
         if (aRest !== bRest) return bRest - aRest;
-
-        // 8. Tie-break by tier priority (Gold > Silver > Bronze) then bracket position
         if (a.tierPrio !== b.tierPrio) return b.tierPrio - a.tierPrio;
         return a.match.bracketPosition - b.match.bracketPosition;
       });
@@ -283,7 +314,9 @@ export function buildOrderOfPlay(params: {
       lastSingleWaveCategoryId = null;
     }
 
-    // Assign courts cleanly within the wave: Gold gets showcase lower court numbers while Silver/Bronze run on adjacent courts
+    // Assign courts across all active courts cleanly:
+    // - Showcase priority: Gold tier picks first among the least-loaded courts (or free courts in Wave 1).
+    // - Balances queues across Lapangan 1..N so no court is unnecessarily idle while another piles up.
     const sortedForCourts = [...waveMatches].sort((a, b) => {
       const ta = getTierPriority(catMap.get(a.match.categoryId)?.tier);
       const tb = getTierPriority(catMap.get(b.match.categoryId)?.tier);
@@ -291,18 +324,52 @@ export function buildOrderOfPlay(params: {
       return (a.match.courtNumber ?? 99) - (b.match.courtNumber ?? 99);
     });
 
-    const slots: OrderOfPlaySlot[] = sortedForCourts.map((item, idx) => ({
-      wave: waveNumber,
-      courtNumber: idx + 1,
-      match: item.match,
-      category: catMap.get(item.match.categoryId),
-      restWaves: item.restWaves,
-      isBackToBack: item.isBackToBack,
-    }));
+    const usedCourtsInWave = new Set<number>();
+    const slots: OrderOfPlaySlot[] = sortedForCourts.map((item) => {
+      const candidateCourts = Array.from({ length: maxCourts }, (_, i) => i + 1).filter(
+        (c) => !usedCourtsInWave.has(c)
+      );
+
+      candidateCourts.sort((ca, cb) => {
+        // In wave 1, prioritize courts that don't currently have a LIVE match running
+        if (waveNumber === 1) {
+          const aLive = liveCourts.has(ca) ? 1 : 0;
+          const bLive = liveCourts.has(cb) ? 1 : 0;
+          if (aLive !== bLive) return aLive - bLive;
+        }
+        // Balance total matches assigned per court
+        const loadA = courtLoad.get(ca) ?? 0;
+        const loadB = courtLoad.get(cb) ?? 0;
+        if (loadA !== loadB) return loadA - loadB;
+
+        // Avoid repeating the same category back-to-back on the same court when tied
+        const sameCatA = lastCategoryByCourt.get(ca) === item.match.categoryId ? 1 : 0;
+        const sameCatB = lastCategoryByCourt.get(cb) === item.match.categoryId ? 1 : 0;
+        if (sameCatA !== sameCatB) return sameCatA - sameCatB;
+
+        return ca - cb;
+      });
+
+      const chosenCourt = candidateCourts[0] ?? 1;
+      usedCourtsInWave.add(chosenCourt);
+      courtLoad.set(chosenCourt, (courtLoad.get(chosenCourt) ?? 0) + 1);
+      lastCategoryByCourt.set(chosenCourt, item.match.categoryId);
+
+      return {
+        wave: waveNumber,
+        courtNumber: chosenCourt,
+        match: item.match,
+        category: catMap.get(item.match.categoryId),
+        restWaves: item.restWaves,
+        isBackToBack: item.isBackToBack,
+      };
+    });
+
+    slots.sort((a, b) => a.courtNumber - b.courtNumber);
 
     upcomingWaves.push({
       wave: waveNumber,
-      label: `Gelombang ${waveNumber}`,
+      label: `Sesi ${waveNumber}`,
       isLiveWave: false,
       slots,
     });
@@ -313,6 +380,7 @@ export function buildOrderOfPlay(params: {
   return {
     liveWave,
     upcomingWaves,
+    courtQueues: buildCourtQueues(upcomingWaves),
     finishedMatches,
     backToBackCount: totalBackToBack,
     totalUpcoming: pending.length,

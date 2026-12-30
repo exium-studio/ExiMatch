@@ -740,6 +740,16 @@ test('Order of Play: interleaves Gold, Silver, Bronze and protects stamina again
       assert.ok(!prevTeams.has(slot.match.teamBId));
     }
   }
+
+  // Per-court queues must cover all 4 courts and list matches in ascending order
+  assert.equal(plan.courtQueues.length, 4);
+  assert.equal(plan.courtQueues[0].liveSlots.length, 1);
+  for (const cq of plan.courtQueues) {
+    assert.ok(cq.upcomingSlots.length >= 1, `Court ${cq.courtNumber} should have upcoming matches`);
+    for (let i = 1; i < cq.upcomingSlots.length; i++) {
+      assert.ok(cq.upcomingSlots[i].wave > cq.upcomingSlots[i - 1].wave);
+    }
+  }
 });
 
 

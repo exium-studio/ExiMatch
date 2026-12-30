@@ -38,9 +38,9 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
     teams,
     courtCount: tournament.courtCount,
   });
-  const upcomingSlots = orderOfPlay.upcomingWaves
-    .flatMap((w) => w.slots)
-    .filter((s) => s.match.teamAId && s.match.teamBId)
+  const upcomingSlots = orderOfPlay.courtQueues
+    .map((cq) => cq.upcomingSlots[0])
+    .filter((s): s is NonNullable<typeof s> => Boolean(s && s.match.teamAId && s.match.teamBId))
     .slice(0, 4);
 
   const teamMap = new Map<string, Team>();
@@ -296,7 +296,7 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
                   <div key={m.id} className="p-4 flex items-center justify-between gap-3">
                     <div className="min-w-0">
                       <div className="text-xs text-cyan-100/70 mb-0.5">
-                        Gelombang {slot.wave} · Lapangan {slot.courtNumber} · {cat?.name ?? ''}
+                        Lapangan {slot.courtNumber} · {cat?.name ?? ''} · Main Berikutnya
                       </div>
                       <div className="text-sm font-semibold text-white truncate">
                         {tA?.name ?? m.teamALabel} vs {tB?.name ?? m.teamBLabel}
