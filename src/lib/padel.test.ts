@@ -752,5 +752,77 @@ test('Order of Play: interleaves Gold, Silver, Bronze and protects stamina again
   }
 });
 
+test('Order of Play: manual mode honors courtOrder and custom times while flagging back-to-back conflicts', () => {
+  const mkCat = (id: string, name: string, tier: 'gold' | 'silver'): Category => ({
+    id,
+    tournamentId: 't1',
+    name,
+    tier,
+    format: 'group',
+    poolCount: 1,
+    advancePerPool: 2,
+    bestThirdCount: 0,
+    hasThirdPlaceMatch: false,
+    drawMode: 'pair',
+    defaultScoring: normalizeScoringRules({ matchFormat: '1_set_6' }),
+    roundScoringOverrides: {},
+    tieBreakOrder: ['points', 'game_diff', 'games_for', 'head_to_head', 'admin_draw'],
+    manualDrawOrder: {},
+  });
+
+  const cats = [mkCat('cg', 'Gold Open', 'gold'), mkCat('cs', 'Silver Open', 'silver')];
+  const teams: Team[] = [
+    makeTeam('t1', 'Pair 1', 'A'),
+    makeTeam('t2', 'Pair 2', 'A'),
+    makeTeam('t3', 'Pair 3', 'A'),
+    makeTeam('t4', 'Pair 4', 'A'),
+  ];
+
+  const baseMatches = generateRoundRobinMatches('cg', 'A', teams.slice(0, 3), 2);
+  // Force manual arrangement:
+  // Court 1: match[2] first at 09:00 (courtOrder 1), match[0] second at 09:45 (courtOrder 2)
+  // Court 2: match[1] first at 09:15 (courtOrder 1)
+  const m0: Match = { ...baseMatches[0], courtNumber: 1, courtOrder: 2, scheduledTime: '09:45' };
+  const m1: Match = { ...baseMatches[1], courtNumber: 2, courtOrder: 1, scheduledTime: '09:15' };
+  const m2: Match = { ...baseMatches[2], courtNumber: 1, courtOrder: 1, scheduledTime: '09:00' };
+
+  const manualPlan = buildOrderOfPlay({
+    matches: [m0, m1, m2],
+    categories: cats,
+    teams,
+    courtCount: 2,
+    mode: 'manual',
+    startTime: '09:00',
+    intervalMinutes: 45,
+  });
+
+  assert.equal(manualPlan.mode, 'manual');
+  assert.equal(manualPlan.courtQueues[0].upcomingSlots.map((s) => s.match.id).join(','), `${m2.id},${m0.id}`);
+  assert.equal(manualPlan.courtQueues[0].upcomingSlots[0].scheduledTime, '09:00');
+  assert.equal(manualPlan.courtQueues[0].upcomingSlots[0].isTimeExplicit, true);
+  assert.equal(manualPlan.courtQueues[0].upcomingSlots[1].scheduledTime, '09:45');
+  assert.equal(manualPlan.courtQueues[1].upcomingSlots[0].match.id, m1.id);
+  assert.equal(manualPlan.courtQueues[1].upcomingSlots[0].scheduledTime, '09:15');
+  // Because all 3 teams share players across consecutive 09:00 -> 09:15 -> 09:45 times (< 67.5m gap), backToBackCount > 0
+  assert.ok(manualPlan.backToBackCount > 0);
+
+  // Verify custom startTime & intervalMinutes in auto mode
+  const autoPlan = buildOrderOfPlay({
+    matches: [
+      { ...baseMatches[0], courtNumber: 1, scheduledTime: null },
+      { ...baseMatches[1], courtNumber: 1, scheduledTime: null },
+    ],
+    categories: cats,
+    teams,
+    courtCount: 1,
+    mode: 'auto',
+    startTime: '08:15',
+    intervalMinutes: 50,
+  });
+  assert.equal(autoPlan.upcomingWaves[0].slots[0].scheduledTime, '08:15');
+  assert.equal(autoPlan.upcomingWaves[1].slots[0].scheduledTime, '09:05');
+});
+
+
 
 

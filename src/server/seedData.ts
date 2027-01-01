@@ -18,6 +18,9 @@ export function createInitialSeedData(): {
     logoUrl: '/assets/aistudio/IMG-20261228-WA0007_a5eb5ad2.jpg',
     posterUrl: '/assets/aistudio/IMG-20261228-WA0007_a5eb5ad2.jpg',
     courtCount: 4,
+    orderOfPlayMode: 'auto',
+    orderOfPlayStartTime: '10:30',
+    orderOfPlayIntervalMinutes: 40,
     sponsors: [
       { id: 'sp_1', name: 'Kayi Glamping', subtitle: 'Hospitality Partner' },
       { id: 'sp_2', name: 'K1', subtitle: 'Official Partner' },

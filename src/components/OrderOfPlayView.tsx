@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowDown,
+  ArrowUp,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
@@ -7,10 +9,19 @@ import {
   Layers,
   ListOrdered,
   Radio,
+  RotateCcw,
   Search,
   ShieldCheck,
+  Sliders,
 } from 'lucide-react';
-import { buildOrderOfPlay, type OrderOfPlaySlot } from '../lib/orderOfPlay';
+import {
+  buildOrderOfPlay,
+  computeSlotEstimatedTime,
+  normalizeTimeString,
+  parseTimeToMinutes,
+  type OrderOfPlayCourtQueue,
+  type OrderOfPlaySlot,
+} from '../lib/orderOfPlay';
 import {
   formatPointDisplay,
   formatScoringSummary,
@@ -25,6 +36,9 @@ interface OrderOfPlayViewProps {
   teams: Team[];
   matches: Match[];
   courtCount: number;
+  orderOfPlayMode?: 'auto' | 'manual';
+  orderOfPlayStartTime?: string;
+  orderOfPlayIntervalMinutes?: number;
   isAdmin: boolean;
   onStateRefresh: () => void;
 }
@@ -41,13 +55,6 @@ function tierBorderTint(tier?: string) {
   if (tier === 'silver') return 'border-slate-300/25';
   if (tier === 'bronze') return 'border-[#E8935A]/35';
   return 'border-white/15';
-}
-
-function computeSlotEstimatedTime(startHour: number, startMin: number, waveIdx: number, intervalMin: number): string {
-  const total = startHour * 60 + startMin + Math.max(0, waveIdx - 1) * intervalMin;
-  const hh = Math.floor(total / 60) % 24;
-  const mm = total % 60;
-  return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
 }
 
 interface HorizontalCardsCarouselProps {
@@ -158,6 +165,9 @@ export const OrderOfPlayView: React.FC<OrderOfPlayViewProps> = ({
   teams,
   matches,
   courtCount,
+  orderOfPlayMode = 'auto',
+  orderOfPlayStartTime = '10:30',
+  orderOfPlayIntervalMinutes = 40,
   isAdmin,
   onStateRefresh,
 }) => {
@@ -165,8 +175,25 @@ export const OrderOfPlayView: React.FC<OrderOfPlayViewProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [showFinished, setShowFinished] = useState(false);
   const [applying, setApplying] = useState(false);
+  const [savingId, setSavingId] = useState<string | null>(null);
   const [applyFeedback, setApplyFeedback] = useState<string | null>(null);
   const [applyError, setApplyError] = useState<string | null>(null);
+
+  const [startTimeInput, setStartTimeInput] = useState(
+    normalizeTimeString(orderOfPlayStartTime, '10:30')
+  );
+  const [intervalInput, setIntervalInput] = useState<number>(
+    Math.max(15, Math.min(180, orderOfPlayIntervalMinutes || 40))
+  );
+  const [draftTimes, setDraftTimes] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    setStartTimeInput(normalizeTimeString(orderOfPlayStartTime, '10:30'));
+  }, [orderOfPlayStartTime]);
+
+  useEffect(() => {
+    setIntervalInput(Math.max(15, Math.min(180, orderOfPlayIntervalMinutes || 40)));
+  }, [orderOfPlayIntervalMinutes]);
 
   const courtRailRef = useRef<HTMLDivElement | null>(null);
   const courtInnerRef = useRef<HTMLDivElement | null>(null);
@@ -252,6 +279,9 @@ export const OrderOfPlayView: React.FC<OrderOfPlayViewProps> = ({
     return m;
   }, [categories]);
 
+  const effectiveStartTime = normalizeTimeString(startTimeInput, '10:30');
+  const effectiveInterval = Math.max(15, Math.min(180, Number(intervalInput) || 40));
+
   const plan = useMemo(
     () =>
       buildOrderOfPlay({
@@ -259,9 +289,25 @@ export const OrderOfPlayView: React.FC<OrderOfPlayViewProps> = ({
         categories,
         teams,
         courtCount,
+        mode: orderOfPlayMode,
+        startTime: effectiveStartTime,
+        intervalMinutes: effectiveInterval,
       }),
-    [matches, categories, teams, courtCount]
+    [matches, categories, teams, courtCount, orderOfPlayMode, effectiveStartTime, effectiveInterval]
   );
+
+  // Sync draft time values from latest matches when not actively overridden
+  useEffect(() => {
+    setDraftTimes((prev) => {
+      const next: Record<string, string> = {};
+      for (const cq of plan.courtQueues) {
+        for (const s of cq.upcomingSlots) {
+          next[s.match.id] = s.match.scheduledTime ?? prev[s.match.id] ?? s.scheduledTime;
+        }
+      }
+      return next;
+    });
+  }, [matches, plan.courtQueues]);
 
   const normalizedQuery = searchQuery.trim().toLowerCase();
 
@@ -328,16 +374,25 @@ export const OrderOfPlayView: React.FC<OrderOfPlayViewProps> = ({
     [plan.finishedMatches, activeCourt, normalizedQuery, teamMap]
   );
 
-  async function handleApplyToSchedule() {
+  async function handleApplyAutoSchedule(targetMode: 'auto' | 'manual' = orderOfPlayMode) {
     setApplying(true);
     setApplyFeedback(null);
     setApplyError(null);
     try {
-      const res = await apiRequest<{ updatedCount: number }>('/api/matches/apply-order-of-play', {
-        method: 'POST',
-        body: JSON.stringify({ startTime: '10:30', intervalMinutes: 40 }),
-      });
-      setApplyFeedback(`Order of Play diterapkan ke ${res.updatedCount} pertandingan terjadwal.`);
+      const res = await apiRequest<{ updatedCount: number; startTime: string; intervalMinutes: number }>(
+        '/api/matches/apply-order-of-play',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            startTime: effectiveStartTime,
+            intervalMinutes: effectiveInterval,
+            mode: targetMode,
+          }),
+        }
+      );
+      setApplyFeedback(
+        `Susunan & jam (${res.startTime}, jeda ${res.intervalMinutes} menit) diterapkan ke ${res.updatedCount} laga.`
+      );
       onStateRefresh();
     } catch (err) {
       setApplyError(err instanceof Error ? err.message : 'Gagal menerapkan Order of Play.');
@@ -346,8 +401,222 @@ export const OrderOfPlayView: React.FC<OrderOfPlayViewProps> = ({
     }
   }
 
+  async function handleSwitchMode(nextMode: 'auto' | 'manual') {
+    if (nextMode === orderOfPlayMode) return;
+    setApplying(true);
+    setApplyFeedback(null);
+    setApplyError(null);
+    try {
+      if (nextMode === 'manual') {
+        const hasExistingManual = matches.some(
+          (m) => m.status === 'scheduled' && !m.isBye && m.courtOrder !== null && m.courtOrder !== undefined
+        );
+        const seedItems = hasExistingManual
+          ? []
+          : plan.courtQueues.flatMap((cq) =>
+              cq.upcomingSlots.map((slot, idx) => ({
+                matchId: slot.match.id,
+                courtNumber: cq.courtNumber,
+                courtOrder: idx + 1,
+                scheduledTime: slot.match.scheduledTime ?? slot.scheduledTime,
+              }))
+            );
+
+        await apiRequest('/api/order-of-play/manual', {
+          method: 'PUT',
+          body: JSON.stringify({
+            mode: 'manual',
+            startTime: effectiveStartTime,
+            intervalMinutes: effectiveInterval,
+            items: seedItems,
+            summary: 'Admin mengaktifkan mode Atur Manual Order of Play',
+          }),
+        });
+        setApplyFeedback('Mode Atur Manual aktif. Anda bisa memindahkan lapangan, menggeser urutan, dan mengubah jam setiap laga.');
+      } else {
+        await apiRequest('/api/order-of-play/manual', {
+          method: 'PUT',
+          body: JSON.stringify({
+            mode: 'auto',
+            startTime: effectiveStartTime,
+            intervalMinutes: effectiveInterval,
+            items: [],
+            summary: 'Admin mengembalikan mode Order of Play Otomatis (Selang-Seling)',
+          }),
+        });
+        setApplyFeedback('Mode Otomatis aktif. Susunan kembali diatur selang-seling menjaga stamina pemain.');
+      }
+      onStateRefresh();
+    } catch (err) {
+      setApplyError(err instanceof Error ? err.message : 'Gagal mengganti mode Order of Play.');
+    } finally {
+      setApplying(false);
+    }
+  }
+
+  async function handleRecalcManualTimes() {
+    setApplying(true);
+    setApplyFeedback(null);
+    setApplyError(null);
+    try {
+      const items = plan.courtQueues.flatMap((cq) =>
+        cq.upcomingSlots.map((slot, idx) => ({
+          matchId: slot.match.id,
+          courtNumber: cq.courtNumber,
+          courtOrder: idx + 1,
+          scheduledTime: computeSlotEstimatedTime(effectiveStartTime, idx + 1, effectiveInterval),
+        }))
+      );
+      await apiRequest('/api/order-of-play/manual', {
+        method: 'PUT',
+        body: JSON.stringify({
+          mode: 'manual',
+          startTime: effectiveStartTime,
+          intervalMinutes: effectiveInterval,
+          items,
+          summary: `Jam semua laga dihitung ulang mulai ${effectiveStartTime} (jeda ${effectiveInterval} mnt)`,
+        }),
+      });
+      setApplyFeedback(
+        `Jam main semua antrean diperbarui mulai ${effectiveStartTime} dengan jeda ${effectiveInterval} menit.`
+      );
+      onStateRefresh();
+    } catch (err) {
+      setApplyError(err instanceof Error ? err.message : 'Gagal memperbarui jam pertandingan.');
+    } finally {
+      setApplying(false);
+    }
+  }
+
+  async function handleMoveMatchCourt(slot: OrderOfPlaySlot, targetCourt: number) {
+    if (targetCourt === slot.courtNumber) return;
+    setSavingId(slot.match.id);
+    setApplyFeedback(null);
+    setApplyError(null);
+    try {
+      const sourceQueue = plan.courtQueues.find((c) => c.courtNumber === slot.courtNumber);
+      const targetQueue = plan.courtQueues.find((c) => c.courtNumber === targetCourt);
+
+      const sourceRemaining = (sourceQueue?.upcomingSlots ?? []).filter(
+        (s) => s.match.id !== slot.match.id
+      );
+      const targetExisting = targetQueue?.upcomingSlots ?? [];
+
+      const items = [
+        ...sourceRemaining.map((s, idx) => ({
+          matchId: s.match.id,
+          courtNumber: slot.courtNumber,
+          courtOrder: idx + 1,
+          scheduledTime: s.match.scheduledTime ?? s.scheduledTime,
+        })),
+        ...targetExisting.map((s, idx) => ({
+          matchId: s.match.id,
+          courtNumber: targetCourt,
+          courtOrder: idx + 1,
+          scheduledTime: s.match.scheduledTime ?? s.scheduledTime,
+        })),
+        {
+          matchId: slot.match.id,
+          courtNumber: targetCourt,
+          courtOrder: targetExisting.length + 1,
+          scheduledTime: slot.match.scheduledTime ?? slot.scheduledTime,
+        },
+      ];
+
+      await apiRequest('/api/order-of-play/manual', {
+        method: 'PUT',
+        body: JSON.stringify({
+          mode: 'manual',
+          items,
+          summary: `Memindahkan ${slot.match.roundLabel} ke Lapangan ${targetCourt}`,
+        }),
+      });
+      setApplyFeedback(`Laga dipindahkan ke Lapangan ${targetCourt}.`);
+      onStateRefresh();
+    } catch (err) {
+      setApplyError(err instanceof Error ? err.message : 'Gagal memindahkan lapangan.');
+    } finally {
+      setSavingId(null);
+    }
+  }
+
+  async function handleReorderInCourt(
+    courtQueue: OrderOfPlayCourtQueue,
+    idx: number,
+    dir: -1 | 1
+  ) {
+    const targetIdx = idx + dir;
+    if (targetIdx < 0 || targetIdx >= courtQueue.upcomingSlots.length) return;
+    const reordered = [...courtQueue.upcomingSlots];
+    const [moved] = reordered.splice(idx, 1);
+    reordered.splice(targetIdx, 0, moved);
+
+    setSavingId(moved.match.id);
+    setApplyFeedback(null);
+    setApplyError(null);
+    try {
+      const items = reordered.map((s, orderIdx) => ({
+        matchId: s.match.id,
+        courtNumber: courtQueue.courtNumber,
+        courtOrder: orderIdx + 1,
+        scheduledTime: s.match.scheduledTime ?? s.scheduledTime,
+      }));
+      await apiRequest('/api/order-of-play/manual', {
+        method: 'PUT',
+        body: JSON.stringify({
+          mode: 'manual',
+          items,
+          summary: `Menggeser urutan laga di Lapangan ${courtQueue.courtNumber}`,
+        }),
+      });
+      setApplyFeedback(`Urutan antrean Lapangan ${courtQueue.courtNumber} diperbarui.`);
+      onStateRefresh();
+    } catch (err) {
+      setApplyError(err instanceof Error ? err.message : 'Gagal mengubah urutan antrean.');
+    } finally {
+      setSavingId(null);
+    }
+  }
+
+  async function handleSaveMatchTime(slot: OrderOfPlaySlot, rawValue: string) {
+    const trimmed = rawValue.trim();
+    if (trimmed !== '' && parseTimeToMinutes(trimmed) === null) return;
+    const normalized = trimmed === '' ? null : normalizeTimeString(trimmed);
+    if (normalized === (slot.match.scheduledTime ?? null)) return;
+
+    setSavingId(slot.match.id);
+    setApplyFeedback(null);
+    setApplyError(null);
+    try {
+      await apiRequest('/api/order-of-play/manual', {
+        method: 'PUT',
+        body: JSON.stringify({
+          mode: 'manual',
+          items: [
+            {
+              matchId: slot.match.id,
+              courtNumber: slot.courtNumber,
+              courtOrder: slot.wave,
+              scheduledTime: normalized,
+            },
+          ],
+          summary: `Jam laga ${slot.match.roundLabel} diubah ke ${normalized ?? 'otomatis'}`,
+        }),
+      });
+      setApplyFeedback(
+        normalized ? `Jam main disimpan: ${normalized}.` : 'Jam laga dikembalikan ke estimasi.'
+      );
+      onStateRefresh();
+    } catch (err) {
+      setApplyError(err instanceof Error ? err.message : 'Gagal menyimpan jam main.');
+    } finally {
+      setSavingId(null);
+    }
+  }
+
   const totalLive = plan.liveWave?.slots.length ?? 0;
   const isSingleCourtMode = displayedCourts.length === 1;
+  const isManualMode = orderOfPlayMode === 'manual';
 
   return (
     <div className="space-y-5">
@@ -356,7 +625,11 @@ export const OrderOfPlayView: React.FC<OrderOfPlayViewProps> = ({
         <div className="space-y-1.5">
           <div className="flex items-center gap-2 text-xs font-semibold text-[#6FF3F0]">
             <ListOrdered className="w-4 h-4 text-[#E0A92E]" />
-            <span>Antrean Pertandingan Per Lapangan</span>
+            <span>
+              {isManualMode
+                ? 'Antrean Pertandingan Per Lapangan · Susunan Manual Admin'
+                : 'Antrean Pertandingan Per Lapangan · Otomatis Selang-Seling'}
+            </span>
           </div>
           <h1 className="font-display text-3xl sm:text-4xl font-bold uppercase tracking-wide text-white text-balance">
             Order of Play
@@ -366,37 +639,161 @@ export const OrderOfPlayView: React.FC<OrderOfPlayViewProps> = ({
           </p>
         </div>
 
-        <div className="flex flex-col sm:flex-row lg:flex-col items-start sm:items-center lg:items-end gap-2.5 shrink-0">
-          <div className="flex flex-wrap items-center gap-2 text-xs text-cyan-100/80 tabular-score">
-            <span>{courtNumbers.length} Lapangan</span>
-            <span aria-hidden="true">·</span>
-            <span className="text-[#6FF3F0] font-semibold">{totalLive} Sedang Main</span>
-            <span aria-hidden="true">·</span>
-            <span>{plan.totalUpcoming} Antrean Berikutnya</span>
-            <span aria-hidden="true">·</span>
-            <span className={plan.backToBackCount === 0 ? 'text-emerald-300 font-semibold' : 'text-amber-300'}>
-              {plan.backToBackCount === 0
-                ? 'Bebas Main Berturut-turut'
-                : `${plan.backToBackCount} Laga Jeda Minim`}
-            </span>
-          </div>
-
-          {isAdmin && plan.totalUpcoming > 0 && (
-            <button
-              type="button"
-              disabled={applying}
-              onClick={handleApplyToSchedule}
-              className="min-h-[44px] px-4 py-2 rounded-xl bg-[#E0A92E] hover:bg-[#F3C44E] text-[#042836] font-bold text-xs sm:text-sm inline-flex items-center justify-center gap-2 shrink-0 cursor-pointer disabled:opacity-50"
-            >
-              <Clock className="w-4 h-4" />
-              <span>{applying ? 'Menerapkan...' : 'Terapkan ke Jadwal Lapangan'}</span>
-            </button>
-          )}
+        <div className="flex flex-wrap items-center gap-2 text-xs text-cyan-100/80 tabular-score shrink-0">
+          <span>{courtNumbers.length} Lapangan</span>
+          <span aria-hidden="true">·</span>
+          <span className="text-[#6FF3F0] font-semibold">{totalLive} Sedang Main</span>
+          <span aria-hidden="true">·</span>
+          <span>{plan.totalUpcoming} Antrean Berikutnya</span>
+          <span aria-hidden="true">·</span>
+          <span className={plan.backToBackCount === 0 ? 'text-emerald-300 font-semibold' : 'text-amber-300'}>
+            {plan.backToBackCount === 0
+              ? 'Bebas Main Berturut-turut'
+              : `${plan.backToBackCount} Laga Jeda Minim`}
+          </span>
         </div>
       </div>
 
+      {/* Admin Controls Toolbar (Only visible to Admin) */}
+      {isAdmin && (
+        <section
+          data-testid="oop-admin-toolbar"
+          className="poster-card rounded-2xl p-4 space-y-3 border border-[#E0A92E]/35"
+        >
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="inline-flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-[#E0A92E]">
+                <Sliders className="w-4 h-4 shrink-0" />
+                <span>Pengaturan Admin</span>
+              </div>
+
+              <div
+                role="group"
+                aria-label="Mode susunan Order of Play"
+                className="inline-flex rounded-xl bg-[#031d27]/90 border border-white/10 p-1"
+              >
+                <button
+                  type="button"
+                  data-testid="oop-mode-auto"
+                  disabled={applying}
+                  aria-pressed={!isManualMode}
+                  onClick={() => handleSwitchMode('auto')}
+                  className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50 ${
+                    !isManualMode
+                      ? 'bg-[#6FF3F0] text-[#042836]'
+                      : 'text-cyan-100/80 hover:text-white'
+                  }`}
+                >
+                  Otomatis (Selang-Seling)
+                </button>
+                <button
+                  type="button"
+                  data-testid="oop-mode-manual"
+                  disabled={applying}
+                  aria-pressed={isManualMode}
+                  onClick={() => handleSwitchMode('manual')}
+                  className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50 ${
+                    isManualMode
+                      ? 'bg-[#E0A92E] text-[#042836]'
+                      : 'text-cyan-100/80 hover:text-white'
+                  }`}
+                >
+                  Atur Manual
+                </button>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-end gap-2.5">
+              <div className="flex items-center gap-2">
+                <div>
+                  <label
+                    htmlFor="oop-start-time"
+                    className="block text-[11px] font-medium text-cyan-100/75 mb-1"
+                  >
+                    Jam Mulai
+                  </label>
+                  <input
+                    id="oop-start-time"
+                    type="time"
+                    value={startTimeInput}
+                    onChange={(e) => setStartTimeInput(e.target.value)}
+                    className="min-h-[40px] rounded-xl bg-[#042430] border border-cyan-400/25 px-2.5 text-xs sm:text-sm text-white tabular-score [color-scheme:dark] focus:outline-none focus:border-[#6FF3F0]"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="oop-interval-min"
+                    className="block text-[11px] font-medium text-cyan-100/75 mb-1"
+                  >
+                    Jeda (Menit)
+                  </label>
+                  <input
+                    id="oop-interval-min"
+                    type="number"
+                    min={15}
+                    max={180}
+                    step={5}
+                    value={intervalInput}
+                    onChange={(e) => setIntervalInput(Number(e.target.value) || 40)}
+                    className="w-20 min-h-[40px] rounded-xl bg-[#042430] border border-cyan-400/25 px-2.5 text-xs sm:text-sm text-white tabular-score focus:outline-none focus:border-[#6FF3F0]"
+                  />
+                </div>
+              </div>
+
+              {plan.totalUpcoming > 0 && !isManualMode && (
+                <button
+                  type="button"
+                  data-testid="oop-apply-auto"
+                  disabled={applying}
+                  onClick={() => handleApplyAutoSchedule('auto')}
+                  className="min-h-[40px] px-4 py-2 rounded-xl bg-[#E0A92E] hover:bg-[#F3C44E] text-[#042836] font-bold text-xs sm:text-sm inline-flex items-center justify-center gap-2 shrink-0 cursor-pointer disabled:opacity-50"
+                >
+                  <Clock className="w-4 h-4" />
+                  <span>{applying ? 'Menerapkan...' : 'Terapkan Susunan & Jam'}</span>
+                </button>
+              )}
+
+              {plan.totalUpcoming > 0 && isManualMode && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    data-testid="oop-recalc-times"
+                    disabled={applying}
+                    onClick={handleRecalcManualTimes}
+                    className="min-h-[40px] px-3.5 py-2 rounded-xl bg-[#6FF3F0] hover:bg-[#95F7F5] text-[#042836] font-bold text-xs inline-flex items-center justify-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-50"
+                  >
+                    <Clock className="w-3.5 h-3.5" />
+                    <span>Hitung Jam Otomatis</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="oop-seed-from-auto"
+                    disabled={applying}
+                    onClick={() => handleApplyAutoSchedule('manual')}
+                    className="min-h-[40px] px-3.5 py-2 rounded-xl bg-[#042430] hover:bg-[#08384a] border border-white/15 text-cyan-100 font-semibold text-xs inline-flex items-center justify-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-50"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>Isi dari Otomatis</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+
+          <p className="text-xs text-cyan-100/70">
+            {isManualMode
+              ? 'Mode Manual aktif: ubah Lapangan, geser urutan Naik/Turun, dan atur Jam Main langsung pada kartu pertandingan di bawah.'
+              : 'Mode Otomatis aktif: klik "Terapkan Susunan & Jam" untuk menyimpan jam mulai & distribusi lapangan ke seluruh laga.'}
+          </p>
+        </section>
+      )}
+
       {applyFeedback && (
-        <div className="rounded-xl bg-emerald-500/15 border border-emerald-400/45 px-4 py-3 text-sm text-emerald-100">
+        <div
+          data-testid="oop-feedback"
+          className="rounded-xl bg-emerald-500/15 border border-emerald-400/45 px-4 py-3 text-sm text-emerald-100"
+        >
           {applyFeedback}
         </div>
       )}
@@ -644,7 +1041,9 @@ export const OrderOfPlayView: React.FC<OrderOfPlayViewProps> = ({
                         const m = slot.match;
                         const tA = m.teamAId ? teamMap.get(m.teamAId) : undefined;
                         const tB = m.teamBId ? teamMap.get(m.teamBId) : undefined;
-                        const estTime = computeSlotEstimatedTime(10, 30, slot.wave, 40);
+                        const teamAName = tA?.name ?? m.teamALabel ?? 'TBD';
+                        const teamBName = tB?.name ?? m.teamBLabel ?? 'TBD';
+                        const matchLabel = `${teamAName} vs ${teamBName}`;
 
                         const queueLabel =
                           idx === 0 ? 'Main Berikutnya' : `Antrean ${idx + 1}`;
@@ -654,6 +1053,12 @@ export const OrderOfPlayView: React.FC<OrderOfPlayViewProps> = ({
                           : slot.restWaves !== null
                             ? `Istirahat ${slot.restWaves} sesi`
                             : 'Laga pertama';
+
+                        const timeDisplay = slot.isTimeExplicit
+                          ? slot.scheduledTime
+                          : `Est. ${slot.scheduledTime}`;
+
+                        const isSavingThis = savingId === m.id;
 
                         return (
                           <article
@@ -672,8 +1077,13 @@ export const OrderOfPlayView: React.FC<OrderOfPlayViewProps> = ({
                                 >
                                   {queueLabel}
                                 </span>
-                                <span className="text-cyan-100/70 font-medium tabular-score">
-                                  Est. {estTime}
+                                <span
+                                  data-testid={`oop-slot-time-${m.id}`}
+                                  className={`font-semibold tabular-score ${
+                                    slot.isTimeExplicit ? 'text-[#6FF3F0]' : 'text-cyan-100/70'
+                                  }`}
+                                >
+                                  {timeDisplay}
                                 </span>
                               </div>
 
@@ -688,7 +1098,7 @@ export const OrderOfPlayView: React.FC<OrderOfPlayViewProps> = ({
                               <div className="space-y-1.5 pt-0.5">
                                 <div>
                                   <div className="text-sm font-semibold text-white truncate">
-                                    {tA?.name ?? m.teamALabel ?? 'TBD'}
+                                    {teamAName}
                                   </div>
                                   {tA && (
                                     <div className="text-[11px] text-cyan-100/60 truncate">
@@ -701,7 +1111,7 @@ export const OrderOfPlayView: React.FC<OrderOfPlayViewProps> = ({
 
                                 <div>
                                   <div className="text-sm font-semibold text-white truncate">
-                                    {tB?.name ?? m.teamBLabel ?? 'TBD'}
+                                    {teamBName}
                                   </div>
                                   {tB && (
                                     <div className="text-[11px] text-cyan-100/60 truncate">
@@ -712,19 +1122,87 @@ export const OrderOfPlayView: React.FC<OrderOfPlayViewProps> = ({
                               </div>
                             </div>
 
-                            <div className="pt-2 border-t border-white/10 flex items-center justify-between gap-2 text-[11px]">
-                              <span
-                                className={`inline-flex items-center gap-1 font-medium ${
-                                  slot.isBackToBack ? 'text-amber-300' : 'text-emerald-300/90'
-                                }`}
-                              >
-                                <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
-                                <span>{restText}</span>
-                              </span>
-                              {m.scoringOverride && (
-                                <span className="text-[#E0A92E] truncate max-w-[110px]">
-                                  {formatScoringSummary(getEffectiveMatchRules(slot.category, m))}
+                            <div className="space-y-2.5 pt-2 border-t border-white/10">
+                              <div className="flex items-center justify-between gap-2 text-[11px]">
+                                <span
+                                  className={`inline-flex items-center gap-1 font-medium ${
+                                    slot.isBackToBack ? 'text-amber-300' : 'text-emerald-300/90'
+                                  }`}
+                                >
+                                  <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                                  <span>{restText}</span>
                                 </span>
+                                {m.scoringOverride && (
+                                  <span className="text-[#E0A92E] truncate max-w-[110px]">
+                                    {formatScoringSummary(getEffectiveMatchRules(slot.category, m))}
+                                  </span>
+                                )}
+                              </div>
+
+                              {/* Inline Admin Manual Controls */}
+                              {isAdmin && isManualMode && !normalizedQuery && (
+                                <div
+                                  data-testid={`oop-manual-controls-${m.id}`}
+                                  className="pt-2 border-t border-white/10 flex flex-wrap items-center justify-between gap-2"
+                                >
+                                  <div className="flex items-center gap-1.5">
+                                    <select
+                                      aria-label={`Lapangan untuk ${matchLabel}`}
+                                      disabled={isSavingThis || applying}
+                                      value={slot.courtNumber}
+                                      onChange={(e) => handleMoveMatchCourt(slot, Number(e.target.value))}
+                                      className="min-h-[36px] rounded-lg bg-[#031d27] border border-cyan-400/25 px-2 text-xs text-white focus:outline-none focus:border-[#6FF3F0] cursor-pointer disabled:opacity-50"
+                                    >
+                                      {courtNumbers.map((cNum) => (
+                                        <option key={cNum} value={cNum}>
+                                          Lap {cNum}
+                                        </option>
+                                      ))}
+                                    </select>
+
+                                    <button
+                                      type="button"
+                                      disabled={idx === 0 || isSavingThis || applying}
+                                      aria-label={`Naikkan urutan ${matchLabel}`}
+                                      onClick={() => handleReorderInCourt(court, idx, -1)}
+                                      className="min-h-[36px] min-w-[36px] rounded-lg bg-[#031d27] border border-white/15 hover:border-[#6FF3F0]/50 text-cyan-100 hover:text-white inline-flex items-center justify-center cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
+                                    >
+                                      <ArrowUp className="w-3.5 h-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={
+                                        idx === court.upcomingSlots.length - 1 || isSavingThis || applying
+                                      }
+                                      aria-label={`Turunkan urutan ${matchLabel}`}
+                                      onClick={() => handleReorderInCourt(court, idx, 1)}
+                                      className="min-h-[36px] min-w-[36px] rounded-lg bg-[#031d27] border border-white/15 hover:border-[#6FF3F0]/50 text-cyan-100 hover:text-white inline-flex items-center justify-center cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
+                                    >
+                                      <ArrowDown className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
+
+                                  <div className="flex items-center gap-1.5">
+                                    <span className="text-[11px] font-medium text-cyan-100/70">Jam</span>
+                                    <input
+                                      type="time"
+                                      aria-label={`Jam main ${matchLabel}`}
+                                      disabled={isSavingThis || applying}
+                                      value={draftTimes[m.id] ?? slot.scheduledTime}
+                                      onChange={(e) => {
+                                        const val = e.target.value;
+                                        setDraftTimes((prev) => ({ ...prev, [m.id]: val }));
+                                        if (/^\d{2}:\d{2}$/.test(val)) {
+                                          void handleSaveMatchTime(slot, val);
+                                        }
+                                      }}
+                                      onBlur={(e) => {
+                                        void handleSaveMatchTime(slot, e.target.value);
+                                      }}
+                                      className="min-h-[36px] rounded-lg bg-[#031d27] border border-cyan-400/25 px-2 text-xs text-white tabular-score [color-scheme:dark] focus:outline-none focus:border-[#6FF3F0] disabled:opacity-50"
+                                    />
+                                  </div>
+                                </div>
                               )}
                             </div>
                           </article>

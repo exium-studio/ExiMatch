@@ -27,7 +27,12 @@ import {
   getExpectedKnockoutTeamCount,
 } from './src/lib/roulette';
 import { compareCrossPoolStandings, computePoolStandings } from './src/lib/standings';
-import { buildOrderOfPlay } from './src/lib/orderOfPlay';
+import {
+  buildOrderOfPlay,
+  computeSlotEstimatedTime,
+  normalizeTimeString,
+  parseTimeToMinutes,
+} from './src/lib/orderOfPlay';
 import type {
   Category,
   DrawSpinPayload,
@@ -410,6 +415,15 @@ async function startServer() {
     if (typeof body.posterUrl === 'string') patch.posterUrl = body.posterUrl.trim();
     if (typeof body.courtCount === 'number' && Number.isFinite(body.courtCount)) {
       patch.courtCount = Math.max(1, Math.min(20, Math.round(body.courtCount)));
+    }
+    if (body.orderOfPlayMode === 'auto' || body.orderOfPlayMode === 'manual') {
+      patch.orderOfPlayMode = body.orderOfPlayMode;
+    }
+    if (typeof body.orderOfPlayStartTime === 'string' && parseTimeToMinutes(body.orderOfPlayStartTime) !== null) {
+      patch.orderOfPlayStartTime = normalizeTimeString(body.orderOfPlayStartTime);
+    }
+    if (typeof body.orderOfPlayIntervalMinutes === 'number' && Number.isFinite(body.orderOfPlayIntervalMinutes)) {
+      patch.orderOfPlayIntervalMinutes = Math.max(15, Math.min(180, Math.round(body.orderOfPlayIntervalMinutes)));
     }
     if (Array.isArray(body.sponsors)) {
       const rawSponsors = body.sponsors as unknown[];
@@ -999,7 +1013,23 @@ async function startServer() {
     if (!m) return res.status(404).json({ error: 'Pertandingan tidak ditemukan.' });
     const body = req.body ?? {};
     if (body.courtNumber !== undefined) m.courtNumber = body.courtNumber ? Number(body.courtNumber) : null;
-    if (body.scheduledTime !== undefined) m.scheduledTime = body.scheduledTime || null;
+    if (body.courtOrder !== undefined) {
+      m.courtOrder =
+        body.courtOrder === null || body.courtOrder === ''
+          ? null
+          : Math.max(1, Math.round(Number(body.courtOrder)));
+    }
+    if (body.scheduledTime !== undefined) {
+      if (body.scheduledTime === null || String(body.scheduledTime).trim() === '') {
+        m.scheduledTime = null;
+      } else {
+        const parsed = parseTimeToMinutes(String(body.scheduledTime));
+        if (parsed === null) {
+          return res.status(400).json({ error: 'Format jam tidak valid. Gunakan HH:MM.' });
+        }
+        m.scheduledTime = normalizeTimeString(String(body.scheduledTime));
+      }
+    }
     if (body.assignedRefereeId !== undefined) m.assignedRefereeId = body.assignedRefereeId || null;
     if (body.scoringOverride !== undefined) {
       m.scoringOverride = body.scoringOverride
@@ -1023,13 +1053,25 @@ async function startServer() {
   });
 
   app.post('/api/matches/apply-order-of-play', requireRole('admin'), async (req: AuthedRequest, res) => {
-    const startTimeStr = typeof req.body?.startTime === 'string' ? req.body.startTime : '10:30';
-    const [hhRaw, mmRaw] = startTimeStr.split(':').map((n: string) => Number(n));
-    const startMinutes =
-      (Number.isFinite(hhRaw) ? hhRaw : 10) * 60 + (Number.isFinite(mmRaw) ? mmRaw : 30);
-    const intervalMinutes = Math.max(15, Math.min(120, Number(req.body?.intervalMinutes) || 40));
+    const currentTournament = await repo.getTournament();
+    const rawStart =
+      typeof req.body?.startTime === 'string' && parseTimeToMinutes(req.body.startTime) !== null
+        ? req.body.startTime
+        : currentTournament.orderOfPlayStartTime ?? '10:30';
+    const startTime = normalizeTimeString(rawStart, '10:30');
+    const intervalMinutes = Math.max(
+      15,
+      Math.min(180, Math.round(Number(req.body?.intervalMinutes) || currentTournament.orderOfPlayIntervalMinutes || 40))
+    );
+    const requestedMode =
+      req.body?.mode === 'manual' ? 'manual' : req.body?.mode === 'auto' ? 'auto' : undefined;
 
-    const tournament = await repo.getTournament();
+    const tournament = await repo.updateTournament({
+      orderOfPlayStartTime: startTime,
+      orderOfPlayIntervalMinutes: intervalMinutes,
+      ...(requestedMode ? { orderOfPlayMode: requestedMode } : {}),
+    });
+
     const categories = await repo.getCategories();
     const teams = await repo.getTeams();
     const matches = await repo.getMatches();
@@ -1039,19 +1081,20 @@ async function startServer() {
       categories,
       teams,
       courtCount: tournament.courtCount,
+      mode: 'auto',
+      startTime,
+      intervalMinutes,
     });
 
     let updatedCount = 0;
-    for (const wave of plan.upcomingWaves) {
-      const totalMin = startMinutes + Math.max(0, wave.wave - 1) * intervalMinutes;
-      const hh = String(Math.floor(totalMin / 60) % 24).padStart(2, '0');
-      const mm = String(totalMin % 60).padStart(2, '0');
-      const timeLabel = `${hh}:${mm}`;
-
-      for (const slot of wave.slots) {
+    for (const cq of plan.courtQueues) {
+      for (let i = 0; i < cq.upcomingSlots.length; i++) {
+        const slot = cq.upcomingSlots[i];
+        const timeLabel = computeSlotEstimatedTime(startTime, slot.wave, intervalMinutes);
         const updated: Match = {
           ...slot.match,
           courtNumber: slot.courtNumber,
+          courtOrder: i + 1,
           scheduledTime: timeLabel,
         };
         await repo.upsertMatch(updated);
@@ -1065,11 +1108,91 @@ async function startServer() {
       actorEmail: req.user!.email,
       actorRole: req.user!.role,
       categoryId: null,
-      details: `Order of Play disinkronkan ke ${updatedCount} pertandingan terjadwal (${plan.upcomingWaves.length} gelombang)`,
+      details: `Order of Play otomatis disinkronkan ke ${updatedCount} laga (mulai ${startTime}, jeda ${intervalMinutes} mnt)`,
       createdAt: new Date().toISOString(),
     });
     await broadcastFullState();
-    res.json({ updatedCount, waves: plan.upcomingWaves.length });
+    res.json({ updatedCount, waves: plan.upcomingWaves.length, startTime, intervalMinutes });
+  });
+
+  app.put('/api/order-of-play/manual', requireRole('admin'), async (req: AuthedRequest, res) => {
+    const body = req.body ?? {};
+    const tournament = await repo.getTournament();
+    const maxCourts = Math.max(1, tournament.courtCount);
+
+    const tournamentPatch: Partial<Tournament> = {};
+    if (body.mode === 'auto' || body.mode === 'manual') {
+      tournamentPatch.orderOfPlayMode = body.mode;
+    }
+    if (typeof body.startTime === 'string' && parseTimeToMinutes(body.startTime) !== null) {
+      tournamentPatch.orderOfPlayStartTime = normalizeTimeString(body.startTime);
+    }
+    if (typeof body.intervalMinutes === 'number' && Number.isFinite(body.intervalMinutes)) {
+      tournamentPatch.orderOfPlayIntervalMinutes = Math.max(15, Math.min(180, Math.round(body.intervalMinutes)));
+    }
+    if (Object.keys(tournamentPatch).length > 0) {
+      await repo.updateTournament(tournamentPatch);
+    }
+
+    const items = Array.isArray(body.items) ? body.items : [];
+    let updatedCount = 0;
+
+    for (const rawItem of items) {
+      if (!rawItem || typeof rawItem !== 'object') continue;
+      const matchId = typeof rawItem.matchId === 'string' ? rawItem.matchId : '';
+      if (!matchId) continue;
+      const existing = await repo.getMatchById(matchId);
+      if (!existing || existing.isBye || existing.status !== 'scheduled') continue;
+
+      let nextTime = existing.scheduledTime;
+      if (rawItem.scheduledTime !== undefined) {
+        if (rawItem.scheduledTime === null || String(rawItem.scheduledTime).trim() === '') {
+          nextTime = null;
+        } else {
+          const parsed = parseTimeToMinutes(String(rawItem.scheduledTime));
+          if (parsed === null) {
+            return res.status(400).json({ error: 'Format jam pertandingan tidak valid. Gunakan HH:MM.' });
+          }
+          nextTime = normalizeTimeString(String(rawItem.scheduledTime));
+        }
+      }
+
+      const nextCourt =
+        rawItem.courtNumber !== undefined
+          ? Math.min(maxCourts, Math.max(1, Math.round(Number(rawItem.courtNumber) || 1)))
+          : existing.courtNumber ?? 1;
+
+      const nextOrder =
+        rawItem.courtOrder !== undefined
+          ? rawItem.courtOrder === null
+            ? null
+            : Math.max(1, Math.round(Number(rawItem.courtOrder) || 1))
+          : existing.courtOrder ?? null;
+
+      await repo.upsertMatch({
+        ...existing,
+        courtNumber: nextCourt,
+        courtOrder: nextOrder,
+        scheduledTime: nextTime,
+      });
+      updatedCount += 1;
+    }
+
+    await repo.addAuditLog({
+      id: `log_${crypto.randomUUID().slice(0, 8)}`,
+      action: 'UPDATE_MANUAL_ORDER_OF_PLAY',
+      actorEmail: req.user!.email,
+      actorRole: req.user!.role,
+      categoryId: null,
+      details:
+        typeof body.summary === 'string' && body.summary.trim()
+          ? body.summary.trim()
+          : `Pengaturan Order of Play manual diperbarui (${updatedCount} laga)`,
+      createdAt: new Date().toISOString(),
+    });
+
+    await broadcastFullState();
+    res.json({ ok: true, updatedCount });
   });
 
   app.post('/api/matches/:id/claim', requireRole('admin', 'referee'), async (req: AuthedRequest, res) => {

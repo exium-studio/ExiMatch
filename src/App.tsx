@@ -319,6 +319,9 @@ export default function App() {
             teams={state.teams}
             matches={state.matches}
             courtCount={state.tournament.courtCount}
+            orderOfPlayMode={state.tournament.orderOfPlayMode ?? 'auto'}
+            orderOfPlayStartTime={state.tournament.orderOfPlayStartTime ?? '10:30'}
+            orderOfPlayIntervalMinutes={state.tournament.orderOfPlayIntervalMinutes ?? 40}
             isAdmin={isAdmin}
             onStateRefresh={fetchState}
           />

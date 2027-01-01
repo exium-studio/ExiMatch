@@ -25,6 +25,9 @@ export interface Tournament {
   posterUrl: string;
   courtCount: number;
   sponsors: SponsorItem[];
+  orderOfPlayMode?: 'auto' | 'manual';
+  orderOfPlayStartTime?: string;
+  orderOfPlayIntervalMinutes?: number;
 }
 
 export interface ScoringRules {
@@ -114,6 +117,7 @@ export interface Match {
   loserNextMatchId: string | null;
   loserNextMatchSlot: 'A' | 'B' | null;
   courtNumber: number | null;
+  courtOrder?: number | null;
   scheduledTime: string | null;
   status: MatchStatus;
   scoreState: LiveScoreState;

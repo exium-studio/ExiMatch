@@ -37,6 +37,9 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
     categories,
     teams,
     courtCount: tournament.courtCount,
+    mode: tournament.orderOfPlayMode ?? 'auto',
+    startTime: tournament.orderOfPlayStartTime ?? '10:30',
+    intervalMinutes: tournament.orderOfPlayIntervalMinutes ?? 40,
   });
   const upcomingSlots = orderOfPlay.courtQueues
     .map((cq) => cq.upcomingSlots[0])
@@ -296,7 +299,7 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
                   <div key={m.id} className="p-4 flex items-center justify-between gap-3">
                     <div className="min-w-0">
                       <div className="text-xs text-cyan-100/70 mb-0.5">
-                        Lapangan {slot.courtNumber} · {cat?.name ?? ''} · Main Berikutnya
+                        Lapangan {slot.courtNumber} · {cat?.name ?? ''} · {slot.scheduledTime}
                       </div>
                       <div className="text-sm font-semibold text-white truncate">
                         {tA?.name ?? m.teamALabel} vs {tB?.name ?? m.teamBLabel}

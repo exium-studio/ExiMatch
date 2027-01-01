@@ -243,8 +243,15 @@ export class PostgresRepository implements TournamentRepository {
         logo_url TEXT NOT NULL,
         poster_url TEXT NOT NULL,
         court_count INTEGER NOT NULL DEFAULT 4,
-        sponsors JSONB NOT NULL DEFAULT '[]'::jsonb
+        sponsors JSONB NOT NULL DEFAULT '[]'::jsonb,
+        order_of_play_mode TEXT NOT NULL DEFAULT 'auto',
+        order_of_play_start_time TEXT NOT NULL DEFAULT '10:30',
+        order_of_play_interval_minutes INTEGER NOT NULL DEFAULT 40
       );
+
+      ALTER TABLE tournaments ADD COLUMN IF NOT EXISTS order_of_play_mode TEXT NOT NULL DEFAULT 'auto';
+      ALTER TABLE tournaments ADD COLUMN IF NOT EXISTS order_of_play_start_time TEXT NOT NULL DEFAULT '10:30';
+      ALTER TABLE tournaments ADD COLUMN IF NOT EXISTS order_of_play_interval_minutes INTEGER NOT NULL DEFAULT 40;
 
       CREATE TABLE IF NOT EXISTS categories (
         id TEXT PRIMARY KEY,
@@ -292,6 +299,7 @@ export class PostgresRepository implements TournamentRepository {
         loser_next_match_id TEXT NULL,
         loser_next_match_slot TEXT NULL,
         court_number INTEGER NULL,
+        court_order INTEGER NULL,
         scheduled_time TEXT NULL,
         status TEXT NOT NULL,
         score_state JSONB NOT NULL,
@@ -305,6 +313,7 @@ export class PostgresRepository implements TournamentRepository {
       );
 
       ALTER TABLE matches ADD COLUMN IF NOT EXISTS scoring_override JSONB NULL;
+      ALTER TABLE matches ADD COLUMN IF NOT EXISTS court_order INTEGER NULL;
 
       CREATE TABLE IF NOT EXISTS users (
         id TEXT PRIMARY KEY,
@@ -357,8 +366,11 @@ export class PostgresRepository implements TournamentRepository {
 
   private async updateTournamentDirect(t: Tournament): Promise<void> {
     await this.pool.query(
-      `INSERT INTO tournaments (id, name, date_label, venue, logo_url, poster_url, court_count, sponsors)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb)
+      `INSERT INTO tournaments (
+        id, name, date_label, venue, logo_url, poster_url, court_count, sponsors,
+        order_of_play_mode, order_of_play_start_time, order_of_play_interval_minutes
+      )
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10, $11)
        ON CONFLICT (id) DO UPDATE SET
          name = EXCLUDED.name,
          date_label = EXCLUDED.date_label,
@@ -366,8 +378,23 @@ export class PostgresRepository implements TournamentRepository {
          logo_url = EXCLUDED.logo_url,
          poster_url = EXCLUDED.poster_url,
          court_count = EXCLUDED.court_count,
-         sponsors = EXCLUDED.sponsors`,
-      [t.id, t.name, t.dateLabel, t.venue, t.logoUrl, t.posterUrl, t.courtCount, JSON.stringify(t.sponsors)]
+         sponsors = EXCLUDED.sponsors,
+         order_of_play_mode = EXCLUDED.order_of_play_mode,
+         order_of_play_start_time = EXCLUDED.order_of_play_start_time,
+         order_of_play_interval_minutes = EXCLUDED.order_of_play_interval_minutes`,
+      [
+        t.id,
+        t.name,
+        t.dateLabel,
+        t.venue,
+        t.logoUrl,
+        t.posterUrl,
+        t.courtCount,
+        JSON.stringify(t.sponsors),
+        t.orderOfPlayMode ?? 'auto',
+        t.orderOfPlayStartTime ?? '10:30',
+        t.orderOfPlayIntervalMinutes ?? 40,
+      ]
     );
   }
 
@@ -411,6 +438,9 @@ export class PostgresRepository implements TournamentRepository {
       posterUrl: r.poster_url,
       courtCount: r.court_count,
       sponsors: r.sponsors ?? [],
+      orderOfPlayMode: r.order_of_play_mode === 'manual' ? 'manual' : 'auto',
+      orderOfPlayStartTime: r.order_of_play_start_time ?? '10:30',
+      orderOfPlayIntervalMinutes: r.order_of_play_interval_minutes ?? 40,
     };
   }
 
@@ -572,6 +602,7 @@ export class PostgresRepository implements TournamentRepository {
       loserNextMatchId: r.loser_next_match_id,
       loserNextMatchSlot: r.loser_next_match_slot,
       courtNumber: r.court_number,
+      courtOrder: r.court_order ?? null,
       scheduledTime: r.scheduled_time,
       status: r.status,
       scoreState: r.score_state,
@@ -603,9 +634,9 @@ export class PostgresRepository implements TournamentRepository {
         id, category_id, stage, round_number, round_label, bracket_position, pool,
         team_a_id, team_b_id, team_a_label, team_b_label,
         next_match_id, next_match_slot, loser_next_match_id, loser_next_match_slot,
-        court_number, scheduled_time, status, score_state, winner_id,
+        court_number, court_order, scheduled_time, status, score_state, winner_id,
         locked_by_user_id, locked_by_name, locked_at, assigned_referee_id, is_bye, scoring_override
-      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19::jsonb,$20,$21,$22,$23,$24,$25,$26::jsonb)
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20::jsonb,$21,$22,$23,$24,$25,$26,$27::jsonb)
       ON CONFLICT (id) DO UPDATE SET
         stage = EXCLUDED.stage,
         round_number = EXCLUDED.round_number,
@@ -621,6 +652,7 @@ export class PostgresRepository implements TournamentRepository {
         loser_next_match_id = EXCLUDED.loser_next_match_id,
         loser_next_match_slot = EXCLUDED.loser_next_match_slot,
         court_number = EXCLUDED.court_number,
+        court_order = EXCLUDED.court_order,
         scheduled_time = EXCLUDED.scheduled_time,
         status = EXCLUDED.status,
         score_state = EXCLUDED.score_state,
@@ -635,7 +667,7 @@ export class PostgresRepository implements TournamentRepository {
         m.id, m.categoryId, m.stage, m.roundNumber, m.roundLabel, m.bracketPosition, m.pool,
         m.teamAId, m.teamBId, m.teamALabel ?? null, m.teamBLabel ?? null,
         m.nextMatchId, m.nextMatchSlot, m.loserNextMatchId, m.loserNextMatchSlot,
-        m.courtNumber, m.scheduledTime, m.status, JSON.stringify(m.scoreState), m.winnerId,
+        m.courtNumber, m.courtOrder ?? null, m.scheduledTime, m.status, JSON.stringify(m.scoreState), m.winnerId,
         m.lockedByUserId, m.lockedByName, m.lockedAt, m.assignedRefereeId, m.isBye,
         m.scoringOverride ? JSON.stringify(m.scoringOverride) : null,
       ]
