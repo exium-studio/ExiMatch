@@ -1,12 +1,15 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowDown,
   ArrowUp,
   ClipboardPaste,
   Edit3,
   ImagePlus,
   Plus,
+  RefreshCw,
   RotateCcw,
+  Search,
   Sliders,
   Trash2,
   UserPlus,
@@ -14,8 +17,10 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
+import { computeGroupKnockoutQualifiers } from '../lib/bracket';
 import {
   formatScoringSummary,
+  getCompletedSetSummary,
   getEffectiveMatchRules,
   normalizeScoringRules,
 } from '../lib/padelScoring';
@@ -102,10 +107,29 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
   const [userPassword, setUserPassword] = useState('');
   const [userRole, setUserRole] = useState<'referee' | 'admin'>('referee');
 
-  // Score correction modal
+  // Match filter & search
+  const [matchSearch, setMatchSearch] = useState('');
+  const [matchStatusFilter, setMatchStatusFilter] = useState<'all' | 'scheduled' | 'live' | 'finished'>('all');
+  const [matchStageFilter, setMatchStageFilter] = useState<'all' | 'group' | 'knockout'>('all');
+
+  // Score input / correction modal
   const [correctMatch, setCorrectMatch] = useState<Match | null>(null);
-  const [correctSets, setCorrectSets] = useState<Array<{ a: string; b: string }>>([{ a: '6', b: '4' }]);
+  const [correctMode, setCorrectMode] = useState<'sets' | 'wo'>('sets');
+  const [correctWoWinner, setCorrectWoWinner] = useState<'A' | 'B'>('A');
+  const [correctSets, setCorrectSets] = useState<Array<{ a: string; b: string; tbA: string; tbB: string }>>([
+    { a: '6', b: '4', tbA: '', tbB: '' },
+  ]);
   const [correctReason, setCorrectReason] = useState('');
+
+  // Repeat / reset individual match modal
+  const [resetMatchTarget, setResetMatchTarget] = useState<Match | null>(null);
+  const [resetMatchReason, setResetMatchReason] = useState('');
+  const [resetMatchBusy, setResetMatchBusy] = useState(false);
+
+  // Knockout bracket generate / regenerate confirmation modal
+  const [koConfirmOpen, setKoConfirmOpen] = useState(false);
+  const [koRegenReason, setKoRegenReason] = useState('');
+  const [koBusy, setKoBusy] = useState(false);
 
   // Per-match scoring override modal
   const [ruleMatch, setRuleMatch] = useState<Match | null>(null);
@@ -389,22 +413,29 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
     onStateRefresh();
   }
 
-  async function generateMatches(stage: 'group' | 'knockout') {
+  async function generateMatches(stage: 'group' | 'knockout', confirmRegenerate = false, reason = '') {
     if (!activeCat) return;
     setErrorMsg(null);
+    if (stage === 'knockout') setKoBusy(true);
     try {
       await apiRequest(`/api/categories/${activeCat.id}/matches/generate`, {
         method: 'POST',
-        body: JSON.stringify({ stage }),
+        body: JSON.stringify({ stage, confirmRegenerate, reason }),
       });
+      setKoConfirmOpen(false);
+      setKoRegenReason('');
       notify(
         stage === 'group'
           ? `Jadwal round-robin ${activeCat.name} berhasil dibuat.`
-          : `Bagan knockout ${activeCat.name} berhasil dibuat.`
+          : confirmRegenerate
+            ? `Bagan knockout ${activeCat.name} berhasil digenerate ulang dari data terbaru.`
+            : `Bagan knockout ${activeCat.name} berhasil dibuat.`
       );
       onStateRefresh();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Gagal membuat jadwal.');
+    } finally {
+      setKoBusy(false);
     }
   }
 
@@ -420,23 +451,108 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
     }
   }
 
+  function openScoreModal(m: Match) {
+    setErrorMsg(null);
+    setCorrectMatch(m);
+    if (m.scoreState.isWalkover && m.scoreState.winner) {
+      setCorrectMode('wo');
+      setCorrectWoWinner(m.scoreState.winner);
+    } else {
+      setCorrectMode('sets');
+      setCorrectWoWinner('A');
+    }
+    if (m.scoreState.sets.length > 0) {
+      setCorrectSets(
+        m.scoreState.sets.map((s) => ({
+          a: String(s.a),
+          b: String(s.b),
+          tbA: s.tiebreak ? String(s.tiebreak.a) : '',
+          tbB: s.tiebreak ? String(s.tiebreak.b) : '',
+        }))
+      );
+    } else if (m.status === 'live' && (m.scoreState.gameA > 0 || m.scoreState.gameB > 0)) {
+      setCorrectSets([
+        {
+          a: String(m.scoreState.gameA),
+          b: String(m.scoreState.gameB),
+          tbA: '',
+          tbB: '',
+        },
+      ]);
+    } else {
+      const targetG = getEffectiveMatchRules(activeCat, m).targetGames || 6;
+      setCorrectSets([{ a: String(targetG), b: '0', tbA: '', tbB: '' }]);
+    }
+    setCorrectReason(
+      m.status === 'finished'
+        ? 'Koreksi kesalahan input skor'
+        : 'Input skor pertandingan oleh admin'
+    );
+  }
+
   async function submitScoreCorrection(e: React.FormEvent) {
     e.preventDefault();
     if (!correctMatch) return;
+    setErrorMsg(null);
     try {
+      const payload =
+        correctMode === 'wo'
+          ? {
+              isWalkover: true,
+              walkoverWinner: correctWoWinner,
+              reason: correctReason,
+            }
+          : {
+              sets: correctSets.map((s) => ({
+                a: Number(s.a),
+                b: Number(s.b),
+                ...(s.tbA.trim() !== '' && s.tbB.trim() !== ''
+                  ? { tiebreak: { a: Number(s.tbA), b: Number(s.tbB) } }
+                  : {}),
+              })),
+              reason: correctReason,
+            };
+
       await apiRequest(`/api/matches/${correctMatch.id}/correct`, {
         method: 'POST',
-        body: JSON.stringify({
-          sets: correctSets.map((s) => ({ a: Number(s.a), b: Number(s.b) })),
-          reason: correctReason,
-        }),
+        body: JSON.stringify(payload),
       });
       setCorrectMatch(null);
       setCorrectReason('');
-      notify('Skor pertandingan dikoreksi dan klasemen/bagan dihitung ulang.');
+      notify('Skor pertandingan disimpan dan klasemen/bagan otomatis diperbarui.');
       onStateRefresh();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Gagal mengoreksi skor.');
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal menyimpan skor.');
+    }
+  }
+
+  async function submitResetMatch(e: React.FormEvent) {
+    e.preventDefault();
+    if (!resetMatchTarget) return;
+    setResetMatchBusy(true);
+    setErrorMsg(null);
+    try {
+      const res = await apiRequest<{ match: Match; clearedKnockoutCount?: number }>(
+        `/api/matches/${resetMatchTarget.id}/reset`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            reason: resetMatchReason.trim() || 'Pertandingan diulang dari 0-0 oleh admin',
+          }),
+        }
+      );
+      setResetMatchTarget(null);
+      setResetMatchReason('');
+      notify(
+        res.clearedKnockoutCount && res.clearedKnockoutCount > 0
+          ? `Pertandingan diulang ke 0-0 dan ${res.clearedKnockoutCount} slot babak lanjutan dibersihkan.`
+          : 'Pertandingan berhasil diulang kembali ke skor 0-0 (Terjadwal).'
+      );
+      onStateRefresh();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal mengulangi pertandingan.');
+    } finally {
+      setResetMatchBusy(false);
     }
   }
 
@@ -544,6 +660,38 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
 
   const catTeams = activeCat ? teams.filter((t) => t.categoryId === activeCat.id) : [];
   const catMatches = activeCat ? matches.filter((m) => m.categoryId === activeCat.id && !m.isBye) : [];
+  const existingKnockoutMatches = activeCat
+    ? matches.filter((m) => m.categoryId === activeCat.id && m.stage === 'knockout')
+    : [];
+  const playedKnockoutCount = existingKnockoutMatches.filter(
+    (m) => !m.isBye && (m.status !== 'scheduled' || m.scoreState.sets.length > 0 || m.scoreState.pointLog.length > 0)
+  ).length;
+  const groupMatchesForCat = activeCat
+    ? matches.filter((m) => m.categoryId === activeCat.id && m.stage === 'group')
+    : [];
+
+  const koPreview = useMemo(() => {
+    if (!activeCat || activeCat.format !== 'group_knockout') return null;
+    return computeGroupKnockoutQualifiers({
+      category: activeCat,
+      teams: catTeams,
+      groupMatches: groupMatchesForCat,
+    });
+  }, [activeCat, catTeams, groupMatchesForCat]);
+
+  const filteredCatMatches = useMemo(() => {
+    const q = matchSearch.trim().toLowerCase();
+    return catMatches.filter((m) => {
+      if (matchStatusFilter !== 'all' && m.status !== matchStatusFilter) return false;
+      if (matchStageFilter !== 'all' && m.stage !== matchStageFilter) return false;
+      if (!q) return true;
+      const tA = (m.teamAId ? teamMap.get(m.teamAId)?.name : undefined) ?? m.teamALabel ?? '';
+      const tB = (m.teamBId ? teamMap.get(m.teamBId)?.name : undefined) ?? m.teamBLabel ?? '';
+      const hay = `${tA} ${tB} ${m.roundLabel} lap ${m.courtNumber ?? ''}`.toLowerCase();
+      return hay.includes(q);
+    });
+  }, [catMatches, matchSearch, matchStatusFilter, matchStageFilter, teamMap]);
+
   const referees = users.filter((u) => u.role === 'referee' || u.role === 'admin');
 
   return (
@@ -1471,44 +1619,125 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
 
       {/* SECTION: MATCHES & SCORE CORRECTION */}
       {section === 'matches' && activeCat && (
-        <div className="space-y-6">
-          <div className="poster-card rounded-2xl p-4 flex flex-wrap items-center justify-between gap-4">
-            <div className="flex flex-wrap gap-2">
-              {categories.map((c) => (
-                <button
-                  key={c.id}
-                  type="button"
-                  onClick={() => setSelectedCatId(c.id)}
-                  className={`min-h-[44px] px-4 rounded-xl text-sm font-semibold cursor-pointer ${
-                    activeCat.id === c.id
-                      ? 'bg-[#6FF3F0] text-[#042836]'
-                      : 'bg-[#042430] text-white border border-white/10'
-                  }`}
-                >
-                  {c.name}
-                </button>
-              ))}
+        <div className="space-y-4">
+          <div className="poster-card rounded-2xl p-4 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <div className="flex flex-wrap gap-2">
+                {categories.map((c) => (
+                  <button
+                    key={c.id}
+                    type="button"
+                    onClick={() => setSelectedCatId(c.id)}
+                    className={`min-h-[44px] px-4 rounded-xl text-sm font-semibold cursor-pointer ${
+                      activeCat.id === c.id
+                        ? 'bg-[#6FF3F0] text-[#042836]'
+                        : 'bg-[#042430] text-white border border-white/10'
+                    }`}
+                  >
+                    {c.name}
+                  </button>
+                ))}
+              </div>
+
+              <div className="flex flex-wrap gap-2">
+                {activeCat.format !== 'knockout' && (
+                  <button
+                    type="button"
+                    onClick={() => generateMatches('group')}
+                    className="min-h-[44px] px-4 rounded-xl bg-[#E0A92E] text-[#042836] font-bold text-sm cursor-pointer"
+                  >
+                    Buat Jadwal Group (Round Robin)
+                  </button>
+                )}
+                {activeCat.format !== 'group' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setErrorMsg(null);
+                      setKoRegenReason(
+                        existingKnockoutMatches.length > 0
+                          ? 'Generate ulang bagan knockout dari klasemen pool terbaru'
+                          : ''
+                      );
+                      setKoConfirmOpen(true);
+                    }}
+                    className="min-h-[44px] px-4 rounded-xl bg-[#6FF3F0] text-[#042836] font-bold text-sm inline-flex items-center gap-2 cursor-pointer"
+                  >
+                    <RefreshCw className="w-4 h-4" />
+                    <span>
+                      {activeCat.format === 'group_knockout'
+                        ? existingKnockoutMatches.length > 0
+                          ? 'Ulangi Generate Bagan dari Pool'
+                          : 'Generate Bagan dari Group Pool'
+                        : existingKnockoutMatches.length > 0
+                          ? 'Ulangi Bagan Knockout'
+                          : 'Buat Bagan Knockout'}
+                    </span>
+                  </button>
+                )}
+              </div>
             </div>
 
-            <div className="flex flex-wrap gap-2">
-              {activeCat.format !== 'knockout' && (
-                <button
-                  type="button"
-                  onClick={() => generateMatches('group')}
-                  className="min-h-[44px] px-4 rounded-xl bg-[#E0A92E] text-[#042836] font-bold text-sm cursor-pointer"
-                >
-                  Buat Jadwal Group (Round Robin)
-                </button>
-              )}
-              {activeCat.format !== 'group' && (
-                <button
-                  type="button"
-                  onClick={() => generateMatches('knockout')}
-                  className="min-h-[44px] px-4 rounded-xl bg-[#6FF3F0] text-[#042836] font-bold text-sm cursor-pointer"
-                >
-                  Buat / Lanjutkan Bagan Knockout
-                </button>
-              )}
+            {/* Search & Status/Stage Filters */}
+            <div className="grid grid-cols-1 md:grid-cols-12 gap-3 pt-2 border-t border-white/10">
+              <div className="md:col-span-5 relative">
+                <Search className="w-4 h-4 text-cyan-200/50 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  aria-label="Cari pertandingan atau pasangan"
+                  value={matchSearch}
+                  onChange={(e) => setMatchSearch(e.target.value)}
+                  placeholder="Cari nama pasangan, pool, atau babak..."
+                  className="w-full min-h-[42px] rounded-xl bg-[#042430] border border-white/15 pl-10 pr-3 text-sm text-white placeholder:text-cyan-100/40"
+                />
+              </div>
+
+              <div className="md:col-span-4 flex flex-wrap items-center gap-1.5">
+                {(
+                  [
+                    ['all', 'Semua'],
+                    ['scheduled', 'Terjadwal'],
+                    ['live', 'Live'],
+                    ['finished', 'Selesai'],
+                  ] as const
+                ).map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => setMatchStatusFilter(key)}
+                    className={`min-h-[38px] px-3 rounded-lg text-xs font-semibold cursor-pointer ${
+                      matchStatusFilter === key
+                        ? 'bg-[#E0A92E] text-[#042836]'
+                        : 'bg-[#042430] text-cyan-100/80 border border-white/10 hover:bg-white/5'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="md:col-span-3 flex flex-wrap items-center gap-1.5 md:justify-end">
+                {(
+                  [
+                    ['all', 'Semua Tahap'],
+                    ['group', 'Group'],
+                    ['knockout', 'Knockout'],
+                  ] as const
+                ).map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => setMatchStageFilter(key)}
+                    className={`min-h-[38px] px-3 rounded-lg text-xs font-semibold cursor-pointer ${
+                      matchStageFilter === key
+                        ? 'bg-[#6FF3F0] text-[#042836]'
+                        : 'bg-[#042430] text-cyan-100/80 border border-white/10 hover:bg-white/5'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
 
@@ -1517,31 +1746,78 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
               <div className="p-8 text-center text-sm text-cyan-100/70">
                 Belum ada pertandingan di kategori ini. Undi pool lalu klik Buat Jadwal.
               </div>
+            ) : filteredCatMatches.length === 0 ? (
+              <div className="p-8 text-center text-sm text-cyan-100/70">
+                Tidak ada pertandingan yang cocok dengan filter pencarian.
+              </div>
             ) : (
-              catMatches.map((m) => {
+              filteredCatMatches.map((m) => {
                 const tA = m.teamAId ? teamMap.get(m.teamAId) : undefined;
                 const tB = m.teamBId ? teamMap.get(m.teamBId) : undefined;
                 const effRules = getEffectiveMatchRules(activeCat, m);
+                const teamAName = tA?.name ?? m.teamALabel ?? 'Tim A';
+                const teamBName = tB?.name ?? m.teamBLabel ?? 'Tim B';
+                const hasScoreProgress =
+                  m.status !== 'scheduled' ||
+                  m.scoreState.sets.length > 0 ||
+                  m.scoreState.gameA > 0 ||
+                  m.scoreState.gameB > 0 ||
+                  m.scoreState.pointLog.length > 0 ||
+                  Boolean(m.lockedByUserId);
+                const setSummary = getCompletedSetSummary(m.scoreState);
+                const statusText =
+                  m.status === 'finished'
+                    ? 'Selesai'
+                    : m.status === 'live'
+                      ? 'Live'
+                      : 'Terjadwal';
+                const statusCls =
+                  m.status === 'finished'
+                    ? 'bg-emerald-500/20 text-emerald-200 border-emerald-400/35'
+                    : m.status === 'live'
+                      ? 'bg-rose-500/25 text-rose-200 border-rose-400/45'
+                      : 'bg-cyan-500/15 text-[#6FF3F0] border-cyan-400/30';
+
                 return (
-                  <div key={m.id} className="p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-                    <div>
-                      <div className="text-xs text-cyan-100/70">
-                        {m.roundLabel} · Status: <strong className="text-[#6FF3F0] uppercase">{m.status}</strong>
-                      </div>
-                      <div className="font-semibold text-white">
-                        {tA?.name ?? m.teamALabel} vs {tB?.name ?? m.teamBLabel}
-                      </div>
-                      <div className="text-xs text-cyan-100/75 mt-0.5">
-                        Aturan: <span className={m.scoringOverride ? 'text-[#E0A92E] font-semibold' : 'text-[#6FF3F0]/90'}>
-                          {formatScoringSummary(effRules)}
+                  <div key={m.id} className="p-4 flex flex-col xl:flex-row xl:items-center justify-between gap-4">
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-cyan-100/75">
+                        <span className={`px-2 py-0.5 rounded-md border text-[11px] font-bold uppercase ${statusCls}`}>
+                          {statusText}
                         </span>
-                        {m.scoringOverride ? ' (Khusus Match)' : ''}
+                        <span>{m.roundLabel}</span>
+                        {m.lockedByName && m.status !== 'finished' && (
+                          <span className="text-amber-300">· Dipegang {m.lockedByName}</span>
+                        )}
                       </div>
-                      {m.scoreState.sets.length > 0 && (
-                        <div className="text-xs text-[#E0A92E] tabular-score">
-                          Skor: {m.scoreState.sets.map((s) => `${s.a}-${s.b}`).join(', ')}
-                        </div>
-                      )}
+                      <div className="font-semibold text-white text-base">
+                        <span className={m.winnerId && m.winnerId === m.teamAId ? 'text-[#E0A92E]' : ''}>
+                          {teamAName}
+                        </span>{' '}
+                        <span className="text-cyan-100/50 text-xs mx-1">vs</span>{' '}
+                        <span className={m.winnerId && m.winnerId === m.teamBId ? 'text-[#E0A92E]' : ''}>
+                          {teamBName}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-cyan-100/75">
+                        <span>
+                          Aturan:{' '}
+                          <span className={m.scoringOverride ? 'text-[#E0A92E] font-semibold' : 'text-[#6FF3F0]/90'}>
+                            {formatScoringSummary(effRules)}
+                          </span>
+                          {m.scoringOverride ? ' (Khusus Match)' : ''}
+                        </span>
+                        {(setSummary || m.status === 'live') && (
+                          <span className="text-[#E0A92E] font-semibold tabular-score">
+                            Skor:{' '}
+                            {m.scoreState.isWalkover
+                              ? 'W.O.'
+                              : setSummary
+                                ? setSummary
+                                : `${m.scoreState.gameA}-${m.scoreState.gameB} (berjalan)`}
+                          </span>
+                        )}
+                      </div>
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2">
@@ -1579,7 +1855,7 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
 
                       <button
                         type="button"
-                        aria-label={`Atur aturan skor ${tA?.name ?? m.teamALabel ?? 'Tim A'} vs ${tB?.name ?? m.teamBLabel ?? 'Tim B'}`}
+                        aria-label={`Atur aturan skor ${teamAName} vs ${teamBName}`}
                         onClick={() => openMatchRuleModal(m)}
                         className={`min-h-[40px] px-3 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
                           m.scoringOverride
@@ -1593,19 +1869,30 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
 
                       <button
                         type="button"
-                        onClick={() => {
-                          setCorrectMatch(m);
-                          setCorrectSets(
-                            m.scoreState.sets.length > 0
-                              ? m.scoreState.sets.map((s) => ({ a: String(s.a), b: String(s.b) }))
-                              : [{ a: '6', b: '4' }]
-                          );
-                        }}
-                        className="min-h-[40px] px-3 rounded-lg bg-white/10 hover:bg-white/15 text-xs font-semibold text-white inline-flex items-center gap-1.5 cursor-pointer"
+                        disabled={!m.teamAId || !m.teamBId}
+                        aria-label={`Input atau koreksi skor ${teamAName} vs ${teamBName}`}
+                        onClick={() => openScoreModal(m)}
+                        className="min-h-[40px] px-3 rounded-lg bg-[#E0A92E]/20 hover:bg-[#E0A92E]/30 border border-[#E0A92E]/45 text-xs font-semibold text-[#FCE596] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                       >
                         <Edit3 className="w-3.5 h-3.5" />
-                        <span>Koreksi Skor</span>
+                        <span>{m.status === 'scheduled' ? 'Input Skor' : 'Koreksi Skor'}</span>
                       </button>
+
+                      {hasScoreProgress && (
+                        <button
+                          type="button"
+                          aria-label={`Ulangi match ${teamAName} vs ${teamBName}`}
+                          onClick={() => {
+                            setErrorMsg(null);
+                            setResetMatchTarget(m);
+                            setResetMatchReason('Ulangi pertandingan dari skor 0-0');
+                          }}
+                          className="min-h-[40px] px-3 rounded-lg bg-red-500/15 hover:bg-red-500/25 border border-red-400/40 text-xs font-semibold text-red-200 inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" />
+                          <span>Ulangi Match</span>
+                        </button>
+                      )}
                     </div>
                   </div>
                 );
@@ -1736,89 +2023,402 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
         </div>
       )}
 
-      {/* Admin Score Correction Modal */}
+      {/* Admin Input / Score Correction Modal */}
       {correctMatch && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4" role="dialog" aria-modal="true">
-          <form onSubmit={submitScoreCorrection} className="poster-card w-full max-w-md rounded-2xl p-6 space-y-4">
-            <h3 className="font-display text-2xl font-bold uppercase text-white">
-              Koreksi Skor Admin
-            </h3>
-            <p className="text-xs text-cyan-100/75">
-              {(correctMatch.teamAId && teamMap.get(correctMatch.teamAId)?.name) || correctMatch.teamALabel} vs{' '}
-              {(correctMatch.teamBId && teamMap.get(correctMatch.teamBId)?.name) || correctMatch.teamBLabel}
-            </p>
-            <div className="space-y-3">
-              {correctSets.map((st, idx) => (
-                <div key={idx} className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label htmlFor={`corr-a-${idx}`} className="block text-xs text-cyan-100/80 mb-1">
-                      Set {idx + 1} — Tim A
-                    </label>
-                    <input
-                      id={`corr-a-${idx}`}
-                      type="number"
-                      min={0}
-                      max={21}
-                      value={st.a}
-                      onChange={(e) =>
-                        setCorrectSets((prev) =>
-                          prev.map((item, i) => (i === idx ? { ...item, a: e.target.value } : item))
-                        )
-                      }
-                      className="w-full min-h-[44px] rounded-xl bg-[#042430] border border-cyan-400/25 px-3 text-white"
-                    />
-                  </div>
-                  <div>
-                    <label htmlFor={`corr-b-${idx}`} className="block text-xs text-cyan-100/80 mb-1">
-                      Set {idx + 1} — Tim B
-                    </label>
-                    <input
-                      id={`corr-b-${idx}`}
-                      type="number"
-                      min={0}
-                      max={21}
-                      value={st.b}
-                      onChange={(e) =>
-                        setCorrectSets((prev) =>
-                          prev.map((item, i) => (i === idx ? { ...item, b: e.target.value } : item))
-                        )
-                      }
-                      className="w-full min-h-[44px] rounded-xl bg-[#042430] border border-cyan-400/25 px-3 text-white"
-                    />
-                  </div>
-                </div>
-              ))}
-              <div className="flex gap-2">
-                {correctSets.length < 3 && (
-                  <button
-                    type="button"
-                    onClick={() => setCorrectSets((prev) => [...prev, { a: '6', b: '4' }])}
-                    className="min-h-[36px] px-3 rounded-lg bg-white/10 text-xs text-cyan-100 cursor-pointer"
-                  >
-                    + Tambah Set
-                  </button>
-                )}
-                {correctSets.length > 1 && (
-                  <button
-                    type="button"
-                    onClick={() => setCorrectSets((prev) => prev.slice(0, -1))}
-                    className="min-h-[36px] px-3 rounded-lg bg-white/10 text-xs text-red-200 cursor-pointer"
-                  >
-                    Hapus Set Terakhir
-                  </button>
-                )}
-              </div>
-            </div>
+          <form onSubmit={submitScoreCorrection} className="poster-card w-full max-w-lg rounded-2xl p-6 space-y-4 max-h-[90vh] overflow-y-auto">
             <div>
-              <label htmlFor="corr-reason" className="block text-xs text-cyan-100/80 mb-1">Alasan Koreksi (Wajib)</label>
-              <input id="corr-reason" type="text" required value={correctReason} onChange={(e) => setCorrectReason(e.target.value)} placeholder="Contoh: Salah pencatatan game terakhir" className="w-full min-h-[44px] rounded-xl bg-[#042430] border border-cyan-400/25 px-3 text-white" />
+              <h3 className="font-display text-2xl font-bold uppercase text-white">
+                Input / Koreksi Skor Admin
+              </h3>
+              <p className="text-xs text-cyan-100/75 mt-1">
+                {correctMatch.roundLabel} ·{' '}
+                <strong className="text-white">
+                  {(correctMatch.teamAId && teamMap.get(correctMatch.teamAId)?.name) || correctMatch.teamALabel}
+                </strong>{' '}
+                vs{' '}
+                <strong className="text-white">
+                  {(correctMatch.teamBId && teamMap.get(correctMatch.teamBId)?.name) || correctMatch.teamBLabel}
+                </strong>
+              </p>
+              <p className="text-[11px] text-[#6FF3F0]/90 mt-0.5">
+                Aturan match: {formatScoringSummary(getEffectiveMatchRules(activeCat, correctMatch))}
+              </p>
             </div>
-            <div className="flex justify-end gap-3">
+
+            {correctMatch.stage === 'knockout' && (
+              <div className="rounded-xl bg-amber-950/50 border border-amber-400/35 px-3 py-2 text-xs text-amber-100">
+                Jika pemenang berubah pada babak knockout, slot babak selanjutnya akan otomatis disesuaikan dan hasil lanjutan yang lama dibersihkan.
+              </div>
+            )}
+
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setCorrectMode('sets')}
+                className={`min-h-[40px] rounded-xl text-xs font-bold border cursor-pointer ${
+                  correctMode === 'sets'
+                    ? 'bg-[#6FF3F0] text-[#042836] border-[#6FF3F0]'
+                    : 'bg-[#042430] text-cyan-100/80 border-white/15'
+                }`}
+              >
+                Input Skor Set
+              </button>
+              <button
+                type="button"
+                onClick={() => setCorrectMode('wo')}
+                className={`min-h-[40px] rounded-xl text-xs font-bold border cursor-pointer ${
+                  correctMode === 'wo'
+                    ? 'bg-[#E0A92E] text-[#042836] border-[#E0A92E]'
+                    : 'bg-[#042430] text-cyan-100/80 border-white/15'
+                }`}
+              >
+                Menang Walkover (W.O.)
+              </button>
+            </div>
+
+            {correctMode === 'wo' ? (
+              <div className="space-y-2 rounded-xl bg-[#042430] border border-white/10 p-3.5">
+                <div className="text-xs font-semibold text-cyan-100/80">Pilih Pemenang W.O.</div>
+                <div className="grid grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => setCorrectWoWinner('A')}
+                    className={`min-h-[44px] px-3 rounded-xl text-xs font-bold border cursor-pointer ${
+                      correctWoWinner === 'A'
+                        ? 'bg-[#E0A92E] text-[#042836] border-[#E0A92E]'
+                        : 'bg-white/5 text-white border-white/15'
+                    }`}
+                  >
+                    Menang Tim A ({(correctMatch.teamAId && teamMap.get(correctMatch.teamAId)?.name) || correctMatch.teamALabel})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCorrectWoWinner('B')}
+                    className={`min-h-[44px] px-3 rounded-xl text-xs font-bold border cursor-pointer ${
+                      correctWoWinner === 'B'
+                        ? 'bg-[#6FF3F0] text-[#042836] border-[#6FF3F0]'
+                        : 'bg-white/5 text-white border-white/15'
+                    }`}
+                  >
+                    Menang Tim B ({(correctMatch.teamBId && teamMap.get(correctMatch.teamBId)?.name) || correctMatch.teamBLabel})
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {correctSets.map((st, idx) => (
+                  <div key={idx} className="rounded-xl bg-[#042430]/75 border border-white/10 p-3 space-y-2.5">
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label htmlFor={`corr-a-${idx}`} className="block text-xs text-cyan-100/80 mb-1">
+                          Set {idx + 1} — Tim A
+                        </label>
+                        <input
+                          id={`corr-a-${idx}`}
+                          type="number"
+                          min={0}
+                          max={21}
+                          value={st.a}
+                          onChange={(e) =>
+                            setCorrectSets((prev) =>
+                              prev.map((item, i) => (i === idx ? { ...item, a: e.target.value } : item))
+                            )
+                          }
+                          className="w-full min-h-[44px] rounded-xl bg-[#042430] border border-cyan-400/25 px-3 text-white font-bold tabular-score"
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor={`corr-b-${idx}`} className="block text-xs text-cyan-100/80 mb-1">
+                          Set {idx + 1} — Tim B
+                        </label>
+                        <input
+                          id={`corr-b-${idx}`}
+                          type="number"
+                          min={0}
+                          max={21}
+                          value={st.b}
+                          onChange={(e) =>
+                            setCorrectSets((prev) =>
+                              prev.map((item, i) => (i === idx ? { ...item, b: e.target.value } : item))
+                            )
+                          }
+                          className="w-full min-h-[44px] rounded-xl bg-[#042430] border border-cyan-400/25 px-3 text-white font-bold tabular-score"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label htmlFor={`corr-tba-${idx}`} className="block text-[11px] text-cyan-100/60 mb-1">
+                          Tie-Break Tim A (Opsional)
+                        </label>
+                        <input
+                          id={`corr-tba-${idx}`}
+                          type="number"
+                          min={0}
+                          max={30}
+                          placeholder="-"
+                          value={st.tbA}
+                          onChange={(e) =>
+                            setCorrectSets((prev) =>
+                              prev.map((item, i) => (i === idx ? { ...item, tbA: e.target.value } : item))
+                            )
+                          }
+                          className="w-full min-h-[36px] rounded-lg bg-[#042430] border border-white/15 px-2.5 text-xs text-white tabular-score"
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor={`corr-tbb-${idx}`} className="block text-[11px] text-cyan-100/60 mb-1">
+                          Tie-Break Tim B (Opsional)
+                        </label>
+                        <input
+                          id={`corr-tbb-${idx}`}
+                          type="number"
+                          min={0}
+                          max={30}
+                          placeholder="-"
+                          value={st.tbB}
+                          onChange={(e) =>
+                            setCorrectSets((prev) =>
+                              prev.map((item, i) => (i === idx ? { ...item, tbB: e.target.value } : item))
+                            )
+                          }
+                          className="w-full min-h-[36px] rounded-lg bg-[#042430] border border-white/15 px-2.5 text-xs text-white tabular-score"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                ))}
+                <div className="flex gap-2">
+                  {correctSets.length < 3 && (
+                    <button
+                      type="button"
+                      onClick={() => setCorrectSets((prev) => [...prev, { a: '6', b: '4', tbA: '', tbB: '' }])}
+                      className="min-h-[36px] px-3 rounded-lg bg-white/10 text-xs text-cyan-100 cursor-pointer"
+                    >
+                      + Tambah Set
+                    </button>
+                  )}
+                  {correctSets.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => setCorrectSets((prev) => prev.slice(0, -1))}
+                      className="min-h-[36px] px-3 rounded-lg bg-white/10 text-xs text-red-200 cursor-pointer"
+                    >
+                      Hapus Set Terakhir
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
+            <div className="space-y-1.5">
+              <label htmlFor="corr-reason" className="block text-xs text-cyan-100/80">
+                Alasan Input / Koreksi (Wajib untuk Audit)
+              </label>
+              <div className="flex flex-wrap gap-1.5">
+                {[
+                  'Salah input skor wasit',
+                  'Input skor hasil lapangan',
+                  'Koreksi teknis panitia',
+                ].map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => setCorrectReason(preset)}
+                    className="px-2.5 py-1 rounded-md bg-white/10 hover:bg-white/15 text-[11px] text-cyan-100 cursor-pointer"
+                  >
+                    {preset}
+                  </button>
+                ))}
+              </div>
+              <input
+                id="corr-reason"
+                type="text"
+                required
+                value={correctReason}
+                onChange={(e) => setCorrectReason(e.target.value)}
+                placeholder="Contoh: Salah pencatatan game terakhir"
+                className="w-full min-h-[44px] rounded-xl bg-[#042430] border border-cyan-400/25 px-3 text-white text-sm"
+              />
+            </div>
+
+            <div className="flex justify-end gap-3 pt-1">
               <button type="button" onClick={() => setCorrectMatch(null)} className="min-h-[44px] px-4 rounded-xl bg-white/10 text-white text-sm cursor-pointer">
                 Batal
               </button>
               <button type="submit" className="min-h-[44px] px-5 rounded-xl bg-[#E0A92E] text-[#042836] font-bold text-sm cursor-pointer">
-                Simpan Koreksi
+                Simpan Skor
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Repeat / Reset Single Match Modal */}
+      {resetMatchTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4" role="dialog" aria-modal="true">
+          <form onSubmit={submitResetMatch} className="poster-card w-full max-w-md rounded-2xl p-6 space-y-4 border border-red-400/35">
+            <div className="flex items-start gap-3">
+              <AlertTriangle className="w-6 h-6 text-red-300 shrink-0 mt-0.5" />
+              <div>
+                <h3 className="font-display text-2xl font-bold uppercase text-red-300">
+                  Konfirmasi Ulangi Match
+                </h3>
+                <p className="text-xs text-cyan-100/80 mt-1">
+                  {resetMatchTarget.roundLabel} ·{' '}
+                  <strong className="text-white">
+                    {(resetMatchTarget.teamAId && teamMap.get(resetMatchTarget.teamAId)?.name) || resetMatchTarget.teamALabel}
+                  </strong>{' '}
+                  vs{' '}
+                  <strong className="text-white">
+                    {(resetMatchTarget.teamBId && teamMap.get(resetMatchTarget.teamBId)?.name) || resetMatchTarget.teamBLabel}
+                  </strong>
+                </p>
+              </div>
+            </div>
+
+            <p className="text-sm text-cyan-100/85 leading-relaxed">
+              Skor pertandingan akan direset kembali ke <strong>0-0</strong> dan status berubah menjadi <strong>Terjadwal</strong> agar dapat dimainkan atau dinilai ulang.
+              {resetMatchTarget.stage === 'knockout'
+                ? ' Karena ini pertandingan knockout, slot pemenang/kalah di babak lanjutan juga akan dibersihkan otomatis.'
+                : ' Klasemen group pool akan otomatis dihitung ulang.'}
+            </p>
+
+            <div>
+              <label htmlFor="reset-match-reason" className="block text-xs text-cyan-100/80 mb-1">
+                Alasan Pengulangan (Opsional)
+              </label>
+              <input
+                id="reset-match-reason"
+                type="text"
+                value={resetMatchReason}
+                onChange={(e) => setResetMatchReason(e.target.value)}
+                placeholder="Contoh: Kesalahan input wasit / match diulang"
+                className="w-full min-h-[44px] rounded-xl bg-[#042430] border border-cyan-400/25 px-3 text-sm text-white"
+              />
+            </div>
+
+            <div className="flex justify-end gap-3">
+              <button
+                type="button"
+                disabled={resetMatchBusy}
+                onClick={() => setResetMatchTarget(null)}
+                className="min-h-[44px] px-4 rounded-xl bg-white/10 text-white text-sm cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                disabled={resetMatchBusy}
+                className="min-h-[44px] px-5 rounded-xl bg-red-500 hover:bg-red-600 text-white font-bold text-sm cursor-pointer"
+              >
+                {resetMatchBusy ? 'Mereset...' : 'Ya, Ulangi Match (0-0)'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Generate / Regenerate Knockout Bracket Modal */}
+      {koConfirmOpen && activeCat && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4" role="dialog" aria-modal="true">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              generateMatches('knockout', true, koRegenReason);
+            }}
+            className="poster-card w-full max-w-lg rounded-2xl p-6 space-y-4 max-h-[90vh] overflow-y-auto border border-[#6FF3F0]/35"
+          >
+            <div>
+              <h3 className="font-display text-2xl font-bold uppercase text-[#6FF3F0]">
+                {existingKnockoutMatches.length > 0
+                  ? 'Ulangi Generate Bagan Knockout'
+                  : 'Konfirmasi Generate Bagan Knockout'}
+              </h3>
+              <p className="text-xs text-cyan-100/80 mt-1">
+                Kategori: <strong className="text-white">{activeCat.name}</strong>
+              </p>
+            </div>
+
+            {existingKnockoutMatches.length > 0 && (
+              <div className="rounded-xl bg-red-950/55 border border-red-400/40 p-3 text-xs text-red-100 leading-relaxed">
+                Bagan knockout saat ini memiliki <strong>{existingKnockoutMatches.filter((m) => !m.isBye).length}</strong> pertandingan
+                {playedKnockoutCount > 0 ? ` (${playedKnockoutCount} sudah berjalan/selesai)` : ''}. Mengulangi generate akan{' '}
+                <strong>mengganti seluruh bagan knockout</strong> dengan hasil terbaru.
+              </div>
+            )}
+
+            {activeCat.format === 'group_knockout' && koPreview && (
+              <div className="space-y-2.5">
+                {koPreview.unfinishedGroupMatches > 0 && (
+                  <div className="rounded-xl bg-amber-950/50 border border-amber-400/40 p-3 text-xs text-amber-100">
+                    Catatan: Masih ada <strong>{koPreview.unfinishedGroupMatches}</strong> dari {koPreview.totalGroupMatches} pertandingan Group Pool yang belum selesai. Urutan lolos di bawah berdasarkan klasemen sementara saat ini.
+                  </div>
+                )}
+
+                <div className="rounded-xl bg-[#042430] border border-white/10 p-3.5 space-y-2">
+                  <div className="text-xs font-bold uppercase tracking-wider text-[#E0A92E]">
+                    Pratinjau Tim Lolos dari Group Pool ({koPreview.qualifiersSummary.length} Tim)
+                  </div>
+                  {koPreview.qualifiersSummary.length < 2 ? (
+                    <p className="text-xs text-red-200">
+                      Minimal 2 peserta di pool diperlukan untuk membuat bagan knockout.
+                    </p>
+                  ) : (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {koPreview.qualifiersSummary.map((q) => (
+                        <div
+                          key={`${q.pool}-${q.poolRank}-${q.teamId}`}
+                          className="rounded-lg bg-white/5 border border-white/10 px-2.5 py-2 text-xs"
+                        >
+                          <div className="text-[11px] text-[#6FF3F0] font-semibold">{q.slotLabel}</div>
+                          <div className="font-bold text-white truncate">{q.teamName}</div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            <div>
+              <label htmlFor="ko-regen-reason" className="block text-xs text-cyan-100/80 mb-1">
+                Catatan Audit (Opsional)
+              </label>
+              <input
+                id="ko-regen-reason"
+                type="text"
+                value={koRegenReason}
+                onChange={(e) => setKoRegenReason(e.target.value)}
+                placeholder="Contoh: Generate ulang setelah koreksi skor group pool"
+                className="w-full min-h-[44px] rounded-xl bg-[#042430] border border-cyan-400/25 px-3 text-sm text-white"
+              />
+            </div>
+
+            <div className="flex justify-end gap-3 pt-1">
+              <button
+                type="button"
+                disabled={koBusy}
+                onClick={() => setKoConfirmOpen(false)}
+                className="min-h-[44px] px-4 rounded-xl bg-white/10 text-white text-sm cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                disabled={
+                  koBusy ||
+                  (activeCat.format === 'group_knockout' && (koPreview?.entries.length ?? 0) < 2)
+                }
+                className="min-h-[44px] px-5 rounded-xl bg-[#6FF3F0] text-[#042836] font-bold text-sm cursor-pointer disabled:opacity-45"
+              >
+                {koBusy
+                  ? 'Memproses...'
+                  : existingKnockoutMatches.length > 0
+                    ? 'Ya, Ulangi Generate Bagan'
+                    : 'Ya, Generate Bagan'}
               </button>
             </div>
           </form>

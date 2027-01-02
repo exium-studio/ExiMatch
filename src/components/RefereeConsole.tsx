@@ -53,6 +53,7 @@ export const RefereeConsole: React.FC<RefereeConsoleProps> = ({
   const [pendingFirstServer, setPendingFirstServer] = useState<'A' | 'B' | null>(null);
   const [showFinishModal, setShowFinishModal] = useState(false);
   const [showWoModal, setShowWoModal] = useState(false);
+  const [showResetModal, setShowResetModal] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -344,6 +345,28 @@ export const RefereeConsole: React.FC<RefereeConsoleProps> = ({
     }
   }
 
+  async function handleAdminResetMatch() {
+    if (!activeMatch || currentUser.role !== 'admin') return;
+    setError(null);
+    setBusy(true);
+    try {
+      await apiRequest(`/api/matches/${activeMatch.id}/reset`, {
+        method: 'POST',
+        body: JSON.stringify({ reason: 'Ulangi match dari konsol wasit (Admin)' }),
+      });
+      localStorage.removeItem(getQueueKey(activeMatch.id));
+      localStorage.removeItem(getFirstServerKey(activeMatch.id));
+      setOfflineQueue([]);
+      setPendingFirstServer(null);
+      setShowResetModal(false);
+      onStateRefresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Gagal mengulangi pertandingan.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const tA = activeMatch?.teamAId ? teamMap.get(activeMatch.teamAId) : undefined;
   const tB = activeMatch?.teamBId ? teamMap.get(activeMatch.teamBId) : undefined;
   const pts = effectiveScoreState
@@ -517,6 +540,22 @@ export const RefereeConsole: React.FC<RefereeConsoleProps> = ({
                   <span>Ambil Kendali Lapangan</span>
                 </button>
               )}
+              {currentUser.role === 'admin' &&
+                (activeMatch.status !== 'scheduled' ||
+                  effectiveScoreState.sets.length > 0 ||
+                  effectiveScoreState.gameA > 0 ||
+                  effectiveScoreState.gameB > 0 ||
+                  effectiveScoreState.pointLog.length > 0) && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => setShowResetModal(true)}
+                    className="min-h-[40px] px-3 rounded-xl bg-red-500/15 hover:bg-red-500/25 border border-red-400/40 text-red-200 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>Ulangi Match (0-0)</span>
+                  </button>
+                )}
             </div>
           </div>
 
@@ -782,6 +821,42 @@ export const RefereeConsole: React.FC<RefereeConsoleProps> = ({
             >
               Batal
             </button>
+          </div>
+        </div>
+      )}
+
+      {/* Admin Repeat Match Modal */}
+      {showResetModal && activeMatch && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4" role="dialog" aria-modal="true">
+          <div className="poster-card w-full max-w-md rounded-2xl p-6 space-y-4 border border-red-400/35">
+            <h3 className="font-display text-2xl font-bold uppercase text-red-300">
+              Ulangi Pertandingan (0-0)
+            </h3>
+            <p className="text-sm text-cyan-100/85 leading-relaxed">
+              Pertandingan <strong>{tA?.name ?? activeMatch.teamALabel}</strong> vs{' '}
+              <strong>{tB?.name ?? activeMatch.teamBLabel}</strong> akan direset kembali ke skor <strong>0-0</strong> dan status <strong>Terjadwal</strong>.
+              {activeMatch.stage === 'knockout'
+                ? ' Slot pemenang/kalah di babak lanjutan juga akan dibersihkan otomatis.'
+                : ''}
+            </p>
+            <div className="flex justify-end gap-3">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => setShowResetModal(false)}
+                className="min-h-[44px] px-4 rounded-xl bg-white/10 text-white text-sm cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={handleAdminResetMatch}
+                className="min-h-[44px] px-5 rounded-xl bg-red-500 hover:bg-red-600 text-white font-bold text-sm cursor-pointer"
+              >
+                {busy ? 'Mereset...' : 'Ya, Ulangi ke 0-0'}
+              </button>
+            </div>
           </div>
         </div>
       )}

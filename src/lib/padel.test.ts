@@ -14,7 +14,10 @@ import {
 } from './padelScoring';
 import { compareCrossPoolStandings, computePoolStandings } from './standings';
 import {
+  applyMatchReset,
   buildCrossPoolQualifiers,
+  clearKnockoutDependents,
+  computeGroupKnockoutQualifiers,
   generateKnockoutBracket,
   generateRoundRobinMatches,
   groupKnockoutMatches,
@@ -822,6 +825,117 @@ test('Order of Play: manual mode honors courtOrder and custom times while flaggi
   assert.equal(autoPlan.upcomingWaves[0].slots[0].scheduledTime, '08:15');
   assert.equal(autoPlan.upcomingWaves[1].slots[0].scheduledTime, '09:05');
 });
+
+test('Match recovery: applyMatchReset and clearKnockoutDependents clear downstream Final & 3rd place cleanly', () => {
+  const entries = [
+    { teamId: 't1', label: 'Pair 1', seed: 1 },
+    { teamId: 't2', label: 'Pair 2', seed: 2 },
+    { teamId: 't3', label: 'Pair 3', seed: 3 },
+    { teamId: 't4', label: 'Pair 4', seed: 4 },
+  ];
+  const bracket = generateKnockoutBracket({
+    categoryId: 'c_ko',
+    entries,
+    hasThirdPlaceMatch: true,
+    courtCount: 2,
+  });
+
+  const sf1 = bracket.find((m) => m.roundNumber === 1 && m.bracketPosition === 1)!;
+  const sf2 = bracket.find((m) => m.roundNumber === 1 && m.bracketPosition === 2)!;
+  const finalMatch = bracket.find((m) => m.roundLabel === 'Final')!;
+  const thirdMatch = bracket.find((m) => m.roundLabel === 'Perebutan Juara 3')!;
+
+  // Simulate SF1 finished (t1 beats t4) & SF2 finished (t2 beats t3) -> Final and 3rd Place populated & Final even finished!
+  sf1.status = 'finished';
+  sf1.winnerId = sf1.teamAId;
+  sf1.scoreState = { ...createInitialScoreState('A'), sets: [{ a: 6, b: 2 }], isFinished: true, winner: 'A' };
+  finalMatch.teamAId = sf1.teamAId;
+  finalMatch.teamALabel = sf1.teamALabel;
+  thirdMatch.teamAId = sf1.teamBId;
+  thirdMatch.teamALabel = sf1.teamBLabel;
+
+  sf2.status = 'finished';
+  sf2.winnerId = sf2.teamAId;
+  sf2.scoreState = { ...createInitialScoreState('A'), sets: [{ a: 6, b: 3 }], isFinished: true, winner: 'A' };
+  finalMatch.teamBId = sf2.teamAId;
+  finalMatch.teamBLabel = sf2.teamALabel;
+  thirdMatch.teamBId = sf2.teamBId;
+  thirdMatch.teamBLabel = sf2.teamBLabel;
+
+  finalMatch.status = 'finished';
+  finalMatch.winnerId = finalMatch.teamAId;
+  finalMatch.scoreState = { ...createInitialScoreState('A'), sets: [{ a: 6, b: 4 }], isFinished: true, winner: 'A' };
+
+  // Reset SF1 -> must reset SF1 to 0-0, clear Final Slot A & cascade-reset Final, and clear 3rd Place Slot A while keeping SF2's Slot B intact!
+  const resetSf1 = applyMatchReset(sf1);
+  assert.equal(resetSf1.status, 'scheduled');
+  assert.equal(resetSf1.winnerId, null);
+  assert.equal(resetSf1.scoreState.sets.length, 0);
+
+  const updatedList = bracket.map((m) => (m.id === resetSf1.id ? resetSf1 : m));
+  const { allMatches, changedMatches } = clearKnockoutDependents(updatedList, sf1.id);
+
+  assert.equal(changedMatches.length, 2); // Final + 3rd Place
+  const nextFinal = allMatches.find((m) => m.id === finalMatch.id)!;
+  const nextThird = allMatches.find((m) => m.id === thirdMatch.id)!;
+
+  assert.equal(nextFinal.teamAId, null);
+  assert.equal(nextFinal.teamALabel, 'TBD');
+  assert.equal(nextFinal.teamBId, sf2.teamAId); // Slot B from SF2 untouched
+  assert.equal(nextFinal.status, 'scheduled');
+  assert.equal(nextFinal.winnerId, null);
+  assert.equal(nextFinal.scoreState.sets.length, 0);
+
+  assert.equal(nextThird.teamAId, null);
+  assert.equal(nextThird.teamALabel, 'Kalah SF 1');
+  assert.equal(nextThird.teamBId, sf2.teamBId); // Slot B from SF2 untouched
+});
+
+test('Match recovery: computeGroupKnockoutQualifiers reflects corrected group scores when regenerating bracket', () => {
+  const cat: Category = {
+    id: 'c_gk2',
+    tournamentId: 't1',
+    name: 'Gold',
+    tier: 'gold',
+    format: 'group_knockout',
+    poolCount: 2,
+    advancePerPool: 2,
+    bestThirdCount: 0,
+    hasThirdPlaceMatch: true,
+    drawMode: 'pair',
+    defaultScoring: normalizeScoringRules({ matchFormat: '1_set_6' }),
+    roundScoringOverrides: {},
+    tieBreakOrder: ['points', 'game_diff', 'games_for', 'head_to_head', 'admin_draw'],
+    manualDrawOrder: {},
+  };
+
+  const teams: Team[] = [
+    makeTeam('a1', 'Pool A Team 1', 'A'),
+    makeTeam('a2', 'Pool A Team 2', 'A'),
+    makeTeam('b1', 'Pool B Team 1', 'B'),
+    makeTeam('b2', 'Pool B Team 2', 'B'),
+  ];
+
+  // Initial: a1 beats a2 6-2, b1 beats b2 6-3
+  const groupMatches: Match[] = [
+    { ...makeFinishedMatch('ga', 'a1', 'a2', [{ a: 6, b: 2 }]), categoryId: 'c_gk2', pool: 'A' },
+    { ...makeFinishedMatch('gb', 'b1', 'b2', [{ a: 6, b: 3 }]), categoryId: 'c_gk2', pool: 'B' },
+  ];
+
+  const q1 = computeGroupKnockoutQualifiers({ category: cat, teams, groupMatches });
+  assert.equal(q1.unfinishedGroupMatches, 0);
+  const b1 = generateKnockoutBracket({ categoryId: cat.id, entries: q1.entries, hasThirdPlaceMatch: true });
+  const sf1Before = b1.find((m) => m.roundNumber === 1 && m.bracketPosition === 1)!;
+  assert.deepEqual([sf1Before.teamAId, sf1Before.teamBId], ['a1', 'b2']); // A1 vs B2
+
+  // Admin corrects Group A match: a2 actually won 6-1!
+  groupMatches[0] = { ...makeFinishedMatch('ga', 'a2', 'a1', [{ a: 6, b: 1 }]), categoryId: 'c_gk2', pool: 'A' };
+  const q2 = computeGroupKnockoutQualifiers({ category: cat, teams, groupMatches });
+  const b2 = generateKnockoutBracket({ categoryId: cat.id, entries: q2.entries, hasThirdPlaceMatch: true });
+  const sf1After = b2.find((m) => m.roundNumber === 1 && m.bracketPosition === 1)!;
+  assert.deepEqual([sf1After.teamAId, sf1After.teamBId], ['a2', 'b2']); // Now Pool A #1 (a2) vs Pool B #2 (b2)!
+});
+
 
 
 

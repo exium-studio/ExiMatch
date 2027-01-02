@@ -17,7 +17,10 @@ import {
   undoLastPoint,
 } from './src/lib/padelScoring';
 import {
+  applyMatchReset,
   buildCrossPoolQualifiers,
+  clearKnockoutDependents,
+  computeGroupKnockoutQualifiers,
   generateKnockoutBracket,
   generateRoundRobinMatches,
 } from './src/lib/bracket';
@@ -924,7 +927,28 @@ async function startServer() {
     }
 
     // Generate Knockout bracket
+    const allCategoryMatches = await repo.getMatches(cat.id);
+    const existingKo = allCategoryMatches.filter((m) => m.stage === 'knockout');
+    const playedKo = existingKo.filter(
+      (m) =>
+        !m.isBye &&
+        (m.status !== 'scheduled' ||
+          m.scoreState.sets.length > 0 ||
+          m.scoreState.pointLog.length > 0 ||
+          m.scoreState.gameA > 0 ||
+          m.scoreState.gameB > 0)
+    );
+    if (playedKo.length > 0 && !req.body?.confirmRegenerate) {
+      return res.status(409).json({
+        requiresConfirmation: true,
+        existingTotal: existingKo.length,
+        playedCount: playedKo.length,
+        error: `Bagan knockout sudah memiliki ${playedKo.length} pertandingan berjalan/selesai. Konfirmasi untuk mengulangi generate bagan dari awal.`,
+      });
+    }
+
     let entries;
+    let qualifiersDetail = '';
     if (cat.format === 'knockout') {
       if (teams.length < 2) {
         return res.status(400).json({ error: 'Minimal 2 peserta diperlukan untuk bagan knockout.' });
@@ -934,39 +958,25 @@ async function startServer() {
         ? buildKnockoutEntriesFromDraw(teams, cat.drawMode)
         : teams.map((t) => ({ teamId: t.id, label: t.name, seed: t.seed }));
     } else {
-      // Group + Knockout: collect top N per pool + optional best 3rd place
-      const allMatches = await repo.getMatches(cat.id);
-      const groupMatches = allMatches.filter((m) => m.stage === 'group');
+      // Group + Knockout: collect top N per pool + optional best 3rd place from latest standings
+      const groupMatches = allCategoryMatches.filter((m) => m.stage === 'group');
       const poolNames = [...new Set(teams.map((t) => t.pool).filter(Boolean) as string[])].sort();
       if (poolNames.length === 0) {
         return res.status(400).json({ error: 'Belum ada pool terbentuk untuk menuju babak knockout.' });
       }
 
-      const poolStandingsMap: Record<string, Array<{ teamId: string; teamName: string }>> = {};
-      const thirdPlaceCandidates = [];
-      for (const p of poolNames) {
-        const pTeams = teams.filter((t) => t.pool === p);
-        const rows = computePoolStandings(
-          pTeams,
-          groupMatches.filter((m) => m.pool === p),
-          getEffectiveMatchRules(cat, { stage: 'group', roundLabel: `Pool ${p}` }),
-          cat.tieBreakOrder,
-          cat.manualDrawOrder
-        );
-        poolStandingsMap[p] = rows;
-        if (rows[cat.advancePerPool]) {
-          thirdPlaceCandidates.push(rows[cat.advancePerPool]);
-        }
+      const computed = computeGroupKnockoutQualifiers({
+        category: cat,
+        teams,
+        groupMatches,
+      });
+      entries = computed.entries;
+      if (entries.length < 2) {
+        return res.status(400).json({ error: 'Minimal 2 peserta lolos dari pool diperlukan untuk bagan knockout.' });
       }
-
-      const bestThird =
-        cat.bestThirdCount > 0
-          ? compareCrossPoolStandings(thirdPlaceCandidates)
-              .slice(0, cat.bestThirdCount)
-              .map((r) => ({ teamId: r.teamId, teamName: r.teamName, pool: r.pool }))
-          : [];
-
-      entries = buildCrossPoolQualifiers(poolStandingsMap, cat.advancePerPool, bestThird);
+      qualifiersDetail = computed.qualifiersSummary
+        .map((q) => `${q.slotLabel}: ${q.teamName}`)
+        .join(', ');
     }
 
     const koMatches = generateKnockoutBracket({
@@ -978,11 +988,12 @@ async function startServer() {
     await repo.replaceMatchesForCategory(cat.id, koMatches, 'knockout');
     await repo.addAuditLog({
       id: `log_${crypto.randomUUID().slice(0, 8)}`,
-      action: 'GENERATE_KNOCKOUT_BRACKET',
+      action: existingKo.length > 0 ? 'REGENERATE_KNOCKOUT_BRACKET' : 'GENERATE_KNOCKOUT_BRACKET',
       actorEmail: req.user!.email,
       actorRole: req.user!.role,
       categoryId: cat.id,
-      details: `${koMatches.length} slot bagan knockout dibuat (${entries.length} tim lolos)`,
+      reason: req.body?.reason ? String(req.body.reason).trim() : undefined,
+      details: `${existingKo.length > 0 ? 'Generate ulang' : 'Generate'} ${koMatches.length} slot bagan knockout (${entries.length} tim lolos${qualifiersDetail ? `: ${qualifiersDetail}` : ''})`,
       createdAt: new Date().toISOString(),
     });
     await broadcastFullState();
@@ -1402,37 +1413,134 @@ async function startServer() {
     res.json({ match: m });
   });
 
+  app.post('/api/matches/:id/reset', requireRole('admin'), async (req: AuthedRequest, res) => {
+    const m = await repo.getMatchById(req.params.id);
+    if (!m) return res.status(404).json({ error: 'Pertandingan tidak ditemukan.' });
+    if (m.isBye) {
+      return res.status(400).json({ error: 'Slot BYE tidak dapat diulang.' });
+    }
+    const reason =
+      String(req.body?.reason ?? '').trim() || 'Pertandingan diulang dari skor 0-0 oleh admin';
+
+    const resetMatch = applyMatchReset(m);
+    await repo.upsertMatch(resetMatch);
+
+    let clearedKnockoutCount = 0;
+    if (m.stage === 'knockout') {
+      const catMatches = await repo.getMatches(m.categoryId);
+      const updatedList = catMatches.map((item) => (item.id === resetMatch.id ? resetMatch : item));
+      const { changedMatches } = clearKnockoutDependents(updatedList, resetMatch.id);
+      clearedKnockoutCount = changedMatches.length;
+      for (const dep of changedMatches) {
+        await repo.upsertMatch(dep);
+      }
+    }
+
+    await repo.addAuditLog({
+      id: `log_${crypto.randomUUID().slice(0, 8)}`,
+      action: 'ADMIN_RESET_MATCH',
+      actorEmail: req.user!.email,
+      actorRole: req.user!.role,
+      categoryId: m.categoryId,
+      reason,
+      details: `Ulangi match ${m.teamALabel ?? 'Tim A'} vs ${m.teamBLabel ?? 'Tim B'} ke skor 0-0${clearedKnockoutCount > 0 ? ` (+ bersihkan ${clearedKnockoutCount} slot babak lanjutan)` : ''}`,
+      createdAt: new Date().toISOString(),
+    });
+    await broadcastFullState();
+    res.json({ match: resetMatch, clearedKnockoutCount });
+  });
+
   app.post('/api/matches/:id/correct', requireRole('admin'), async (req: AuthedRequest, res) => {
     const m = await repo.getMatchById(req.params.id);
     if (!m) return res.status(404).json({ error: 'Pertandingan tidak ditemukan.' });
+    if (m.isBye) {
+      return res.status(400).json({ error: 'Slot BYE tidak dapat dikoreksi.' });
+    }
     const reason = String(req.body?.reason ?? '').trim();
     if (!reason) {
-      return res.status(400).json({ error: 'Alasan koreksi skor wajib diisi untuk audit log.' });
+      return res.status(400).json({ error: 'Alasan input/koreksi skor wajib diisi untuk audit log.' });
     }
-    const sets = Array.isArray(req.body?.sets) ? req.body.sets : null;
-    if (!sets || sets.length === 0) {
-      return res.status(400).json({ error: 'Skor set koreksi tidak valid.' });
-    }
-    const setsWonA = sets.filter((s: any) => Number(s.a) > Number(s.b)).length;
-    const setsWonB = sets.filter((s: any) => Number(s.b) > Number(s.a)).length;
-    const winnerSide: 'A' | 'B' = setsWonA >= setsWonB ? 'A' : 'B';
 
-    m.status = 'finished';
-    m.scoreState = {
-      ...createInitialScoreState('A'),
-      sets: sets.map((s: any) => ({
-        a: Number(s.a),
-        b: Number(s.b),
-        tiebreak: s.tiebreak ? { a: Number(s.tiebreak.a), b: Number(s.tiebreak.b) } : undefined,
-      })),
-      winner: winnerSide,
-      isFinished: true,
-      isWalkover: Boolean(req.body?.isWalkover),
-    };
-    m.winnerId = winnerSide === 'A' ? m.teamAId : m.teamBId;
+    const cat = await repo.getCategoryById(m.categoryId);
+    if (!cat) return res.status(404).json({ error: 'Kategori tidak ditemukan.' });
+    const rules = getEffectiveMatchRules(cat, m);
+    const prevWinnerId = m.winnerId;
+
+    const isWoMode =
+      req.body?.isWalkover === true &&
+      (req.body?.walkoverWinner === 'A' || req.body?.walkoverWinner === 'B');
+
+    let summaryLabel = '';
+    if (isWoMode) {
+      const woWinner: 'A' | 'B' = req.body.walkoverWinner === 'B' ? 'B' : 'A';
+      m.status = 'finished';
+      m.scoreState = applyWalkover(woWinner, rules);
+      m.winnerId = woWinner === 'A' ? m.teamAId : m.teamBId;
+      summaryLabel = `W.O. Pemenang Tim ${woWinner}`;
+    } else {
+      const rawSets = Array.isArray(req.body?.sets) ? req.body.sets : null;
+      if (!rawSets || rawSets.length === 0 || rawSets.length > 3) {
+        return res.status(400).json({ error: 'Skor set tidak valid (1 sampai 3 set).' });
+      }
+
+      const parsedSets: Array<{ a: number; b: number; tiebreak?: { a: number; b: number } }> = [];
+      for (let i = 0; i < rawSets.length; i++) {
+        const s = rawSets[i];
+        const a = Number(s?.a);
+        const b = Number(s?.b);
+        if (!Number.isInteger(a) || !Number.isInteger(b) || a < 0 || b < 0 || a > 21 || b > 21) {
+          return res.status(400).json({ error: `Skor Set ${i + 1} harus berupa bilangan bulat 0-21.` });
+        }
+        if (a === b) {
+          return res.status(400).json({ error: `Skor Set ${i + 1} tidak boleh seri (${a}-${b}).` });
+        }
+        let tiebreak: { a: number; b: number } | undefined;
+        if (s?.tiebreak && s.tiebreak.a !== '' && s.tiebreak.b !== '' && s.tiebreak.a !== undefined && s.tiebreak.b !== undefined) {
+          const ta = Number(s.tiebreak.a);
+          const tb = Number(s.tiebreak.b);
+          if (!Number.isInteger(ta) || !Number.isInteger(tb) || ta < 0 || tb < 0 || ta > 30 || tb > 30) {
+            return res.status(400).json({ error: `Skor Tie-Break Set ${i + 1} tidak valid.` });
+          }
+          tiebreak = { a: ta, b: tb };
+        }
+        parsedSets.push(tiebreak ? { a, b, tiebreak } : { a, b });
+      }
+
+      const setsWonA = parsedSets.filter((s) => s.a > s.b).length;
+      const setsWonB = parsedSets.filter((s) => s.b > s.a).length;
+      if (setsWonA === setsWonB) {
+        return res.status(400).json({ error: 'Jumlah set menang Tim A dan Tim B seri. Tambahkan atau perbaiki skor set penentu.' });
+      }
+      const winnerSide: 'A' | 'B' = setsWonA > setsWonB ? 'A' : 'B';
+
+      m.status = 'finished';
+      m.scoreState = {
+        ...createInitialScoreState('A'),
+        sets: parsedSets,
+        winner: winnerSide,
+        isFinished: true,
+        isWalkover: Boolean(req.body?.isWalkover),
+      };
+      m.winnerId = winnerSide === 'A' ? m.teamAId : m.teamBId;
+      summaryLabel = parsedSets
+        .map((s) => (s.tiebreak ? `${s.a}-${s.b}(${s.tiebreak.a}-${s.tiebreak.b})` : `${s.a}-${s.b}`))
+        .join(', ');
+    }
+
     m.lockedByUserId = null;
     m.lockedByName = null;
+    m.lockedAt = null;
     await repo.upsertMatch(m);
+
+    if (m.stage === 'knockout' && prevWinnerId && prevWinnerId !== m.winnerId) {
+      const catMatches = await repo.getMatches(m.categoryId);
+      const updatedList = catMatches.map((item) => (item.id === m.id ? m : item));
+      const { changedMatches } = clearKnockoutDependents(updatedList, m.id);
+      for (const dep of changedMatches) {
+        await repo.upsertMatch(dep);
+      }
+    }
+
     await advanceKnockoutMatch(m);
     await repo.addAuditLog({
       id: `log_${crypto.randomUUID().slice(0, 8)}`,
@@ -1441,7 +1549,7 @@ async function startServer() {
       actorRole: req.user!.role,
       categoryId: m.categoryId,
       reason,
-      details: `Koreksi skor ${m.teamALabel ?? 'Tim A'} vs ${m.teamBLabel ?? 'Tim B'}: ${sets.map((s: any) => `${s.a}-${s.b}`).join(', ')}`,
+      details: `Input/koreksi skor ${m.teamALabel ?? 'Tim A'} vs ${m.teamBLabel ?? 'Tim B'}: ${summaryLabel}`,
       createdAt: new Date().toISOString(),
     });
     await broadcastFullState();

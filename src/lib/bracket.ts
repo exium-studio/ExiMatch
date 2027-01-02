@@ -1,5 +1,6 @@
-import { createInitialScoreState } from './padelScoring';
-import type { Match, Team } from './types';
+import { createInitialScoreState, getEffectiveMatchRules } from './padelScoring';
+import { compareCrossPoolStandings, computePoolStandings } from './standings';
+import type { Category, Match, Team } from './types';
 
 function makeId(prefix: string, idx: number): string {
   return `${prefix}_${idx}_${Math.random().toString(36).slice(2, 7)}`;
@@ -354,3 +355,213 @@ export function groupKnockoutMatches(koMatches: Match[]): {
   }));
   return { mainBracketRounds, thirdPlaceMatch };
 }
+
+export function applyMatchReset(match: Match): Match {
+  return {
+    ...match,
+    status: 'scheduled',
+    scoreState: createInitialScoreState('A'),
+    winnerId: null,
+    lockedByUserId: null,
+    lockedByName: null,
+    lockedAt: null,
+  };
+}
+
+function getDefaultKnockoutSlotLabel(match: Match, slot: 'A' | 'B'): string {
+  if (match.roundLabel === 'Perebutan Juara 3') {
+    return slot === 'A' ? 'Kalah SF 1' : 'Kalah SF 2';
+  }
+  return 'TBD';
+}
+
+/**
+ * Recursively clears downstream knockout slots fed by `sourceMatchId`
+ * and resets any downstream knockout matches that had already started/finished
+ * using the cleared participant.
+ */
+export function clearKnockoutDependents(
+  categoryMatches: Match[],
+  sourceMatchId: string
+): { allMatches: Match[]; changedMatches: Match[] } {
+  const cloned = categoryMatches.map((m) => ({ ...m }));
+  const byId = new Map<string, Match>();
+  for (const m of cloned) byId.set(m.id, m);
+
+  const changedIds = new Set<string>();
+  const visited = new Set<string>();
+
+  function clearTargetSlot(
+    target: Match,
+    slot: 'A' | 'B'
+  ): boolean {
+    const defaultLabel = getDefaultKnockoutSlotLabel(target, slot);
+    const hadTeam =
+      slot === 'A'
+        ? target.teamAId !== null || target.teamALabel !== defaultLabel
+        : target.teamBId !== null || target.teamBLabel !== defaultLabel;
+
+    if (slot === 'A') {
+      target.teamAId = null;
+      target.teamALabel = defaultLabel;
+    } else {
+      target.teamBId = null;
+      target.teamBLabel = defaultLabel;
+    }
+
+    const hadResult =
+      target.status !== 'scheduled' ||
+      target.winnerId !== null ||
+      target.scoreState.sets.length > 0 ||
+      target.scoreState.pointLog.length > 0 ||
+      target.scoreState.gameA > 0 ||
+      target.scoreState.gameB > 0;
+
+    if (hadResult) {
+      const reset = applyMatchReset(target);
+      Object.assign(target, reset);
+      // Re-apply cleared slot cleanly
+      if (slot === 'A') {
+        target.teamAId = null;
+        target.teamALabel = defaultLabel;
+      } else {
+        target.teamBId = null;
+        target.teamBLabel = defaultLabel;
+      }
+      changedIds.add(target.id);
+      return true;
+    }
+
+    if (hadTeam) {
+      changedIds.add(target.id);
+    }
+    return false;
+  }
+
+  function clearFrom(matchId: string) {
+    if (visited.has(matchId)) return;
+    visited.add(matchId);
+
+    const src = byId.get(matchId);
+    if (!src || src.stage !== 'knockout') return;
+
+    if (src.nextMatchId && src.nextMatchSlot) {
+      const next = byId.get(src.nextMatchId);
+      if (next) {
+        const shouldCascade = clearTargetSlot(next, src.nextMatchSlot);
+        if (shouldCascade) {
+          clearFrom(next.id);
+        }
+      }
+    }
+
+    if (src.loserNextMatchId && src.loserNextMatchSlot) {
+      const loserNext = byId.get(src.loserNextMatchId);
+      if (loserNext) {
+        const shouldCascade = clearTargetSlot(loserNext, src.loserNextMatchSlot);
+        if (shouldCascade) {
+          clearFrom(loserNext.id);
+        }
+      }
+    }
+  }
+
+  clearFrom(sourceMatchId);
+
+  return {
+    allMatches: cloned,
+    changedMatches: cloned.filter((m) => changedIds.has(m.id)),
+  };
+}
+
+export interface GroupQualifierPreview {
+  teamId: string;
+  teamName: string;
+  pool: string;
+  poolRank: number;
+  isBestThird: boolean;
+  slotLabel: string;
+}
+
+export function computeGroupKnockoutQualifiers(params: {
+  category: Category;
+  teams: Team[];
+  groupMatches: Match[];
+}): {
+  entries: KnockoutEntry[];
+  qualifiersSummary: GroupQualifierPreview[];
+  unfinishedGroupMatches: number;
+  totalGroupMatches: number;
+} {
+  const { category, teams, groupMatches } = params;
+  const poolNames = [...new Set(teams.map((t) => t.pool).filter(Boolean) as string[])].sort();
+  if (poolNames.length === 0) {
+    return {
+      entries: [],
+      qualifiersSummary: [],
+      unfinishedGroupMatches: 0,
+      totalGroupMatches: groupMatches.filter((m) => !m.isBye).length,
+    };
+  }
+
+  const poolStandingsMap: Record<string, Array<{ teamId: string; teamName: string }>> = {};
+  const thirdPlaceCandidates = [];
+  const qualifiersSummary: GroupQualifierPreview[] = [];
+
+  for (const p of poolNames) {
+    const pTeams = teams.filter((t) => t.pool === p);
+    const rows = computePoolStandings(
+      pTeams,
+      groupMatches.filter((m) => m.pool === p),
+      getEffectiveMatchRules(category, { stage: 'group', roundLabel: `Pool ${p}` }),
+      category.tieBreakOrder,
+      category.manualDrawOrder
+    );
+    poolStandingsMap[p] = rows;
+    for (let i = 0; i < category.advancePerPool; i++) {
+      const r = rows[i];
+      if (r) {
+        qualifiersSummary.push({
+          teamId: r.teamId,
+          teamName: r.teamName,
+          pool: p,
+          poolRank: i + 1,
+          isBestThird: false,
+          slotLabel: `Pool ${p} #${i + 1}`,
+        });
+      }
+    }
+    if (rows[category.advancePerPool]) {
+      thirdPlaceCandidates.push(rows[category.advancePerPool]);
+    }
+  }
+
+  const bestThird =
+    category.bestThirdCount > 0
+      ? compareCrossPoolStandings(thirdPlaceCandidates)
+          .slice(0, category.bestThirdCount)
+          .map((r) => {
+            qualifiersSummary.push({
+              teamId: r.teamId,
+              teamName: r.teamName,
+              pool: r.pool,
+              poolRank: category.advancePerPool + 1,
+              isBestThird: true,
+              slotLabel: `Peringkat ${category.advancePerPool + 1} Terbaik (Pool ${r.pool})`,
+            });
+            return { teamId: r.teamId, teamName: r.teamName, pool: r.pool };
+          })
+      : [];
+
+  const entries = buildCrossPoolQualifiers(poolStandingsMap, category.advancePerPool, bestThird);
+  const nonByeGroup = groupMatches.filter((m) => !m.isBye);
+  const unfinishedGroupMatches = nonByeGroup.filter((m) => m.status !== 'finished').length;
+
+  return {
+    entries,
+    qualifiersSummary,
+    unfinishedGroupMatches,
+    totalGroupMatches: nonByeGroup.length,
+  };
+}
+
